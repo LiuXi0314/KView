@@ -705,5 +705,23 @@ final class AppState: ObservableObject {
         Document <|-- CodeDoc : extends
         Document <|-- ImageDoc : extends
     ```
+
+    ### PlantUML 类图示例
+
+    ```plantuml
+    @startuml
+    interface Renderer {
+        +render(input: String) String
+    }
+    class MarkdownRenderer implements Renderer {
+        -Boolean fullWidth
+        +render(input: String) String
+    }
+    class UMLRenderer implements Renderer {
+        +renderSVG(code: String) String
+    }
+    MarkdownRenderer "1" *--> "1" UMLRenderer : embeds
+    @enduml
+    ```
     """
 }

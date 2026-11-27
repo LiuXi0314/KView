@@ -215,7 +215,6 @@ struct MarkdownPreviewView: NSViewRepresentable {
         border-radius: 0;
         font-size: 13px;
       }
-      /* Full code file preview with line numbers */
       .code-file-view {
         background: var(--code-bg);
         border: 1px solid var(--border);
@@ -240,26 +239,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
         font-size: 13px;
         line-height: 1.65;
       }
-      .code-line {
-        display: flex;
-        padding: 0 16px 0 0;
-      }
-      .code-line:hover {
-        background: rgba(255, 255, 255, 0.03);
-      }
+      .code-line { display: flex; padding: 0 16px 0 0; }
+      .code-line:hover { background: rgba(255, 255, 255, 0.03); }
       .line-num {
-        width: 52px;
-        min-width: 52px;
-        padding-right: 14px;
-        text-align: right;
-        color: #52576A;
-        user-select: none;
+        width: 52px; min-width: 52px; padding-right: 14px;
+        text-align: right; color: #52576A; user-select: none;
       }
-      .line-code {
-        white-space: pre;
-        color: #D8DCE8;
-      }
-      /* UML Class Diagram Container */
+      .line-code { white-space: pre; color: #D8DCE8; }
       .uml-box {
         background: #13141A;
         border: 1px solid var(--border);
@@ -280,7 +266,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         font-family: "SF Mono", Menlo, monospace;
         font-size: 10.5px;
         color: var(--muted);
-        margin-bottom: 8px;
+        margin-bottom: 10px;
         letter-spacing: 0.04em;
       }
       table {
@@ -291,31 +277,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         border-radius: 8px;
         overflow: hidden;
       }
-      th, td {
-        border: 1px solid var(--border);
-        padding: 8px 12px;
-        text-align: left;
-      }
-      th {
-        background: var(--surface);
-        color: #ECEFF6;
-        font-weight: 600;
-      }
-      tr:nth-child(even) td {
-        background: rgba(255, 255, 255, 0.02);
-      }
-      img {
-        max-width: 100%;
-        border-radius: 8px;
-        margin: 0.6em 0;
-      }
-      .empty-hint {
-        color: #585D70;
-        font-size: 13.5px;
-        text-align: center;
-        padding: 64px 0;
-      }
-      /* Syntax highlight palette (Tokyo Night / One Dark inspired) */
+      th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+      th { background: var(--surface); color: #ECEFF6; font-weight: 600; }
+      tr:nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+      img { max-width: 100%; border-radius: 8px; margin: 0.6em 0; }
+      .empty-hint { color: #585D70; font-size: 13.5px; text-align: center; padding: 64px 0; }
       .tok-kw { color: #C678DD; }
       .tok-str { color: #98C379; }
       .tok-com { color: #676E82; font-style: italic; }
@@ -337,6 +303,12 @@ struct MarkdownPreviewView: NSViewRepresentable {
           .replace(/"/g, "&quot;");
       }
 
+      function measureTextUnits(str) {
+        let len = 0;
+        for (const ch of str) len += ch.charCodeAt(0) > 255 ? 1.85 : 1;
+        return len;
+      }
+
       function highlightCode(rawCode, lang) {
         const l = (lang || "").toLowerCase().trim();
         let code = escapeHtml(rawCode);
@@ -349,7 +321,6 @@ struct MarkdownPreviewView: NSViewRepresentable {
           return `\u0000TOK${id}\u0000`;
         }
 
-        // Comments
         if (["python", "py", "bash", "sh", "zsh", "shell", "command", "yaml", "yml", "toml", "ini", "conf", "env", "rb", "ruby"].includes(l)) {
           code = code.replace(/(#[^\n]*)/g, m => stash(`<span class="tok-com">${m}</span>`));
         } else if (["html", "htm", "xml", "svg"].includes(l)) {
@@ -360,19 +331,16 @@ struct MarkdownPreviewView: NSViewRepresentable {
           code = code.replace(/(\/\*[\s\S]*?\*\/|\/\/[^\n]*)/g, m => stash(`<span class="tok-com">${m}</span>`));
         }
 
-        // Strings
         code = code.replace(/(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;|'(?:\\.|[^'])*?'|`(?:\\.|[^`])*?`)/g, m => {
           return stash(`<span class="tok-str">${m}</span>`);
         });
 
-        // HTML / XML tags
         if (["html", "htm", "xml", "svg", "vue", "svelte"].includes(l)) {
           code = code.replace(/(&lt;\/?)([A-Za-z][A-Za-z0-9:-]*)/g, '$1<span class="tok-tag">$2</span>');
           code = code.replace(/\b([a-zA-Z-:]+)(?==)/g, '<span class="tok-prop">$1</span>');
           return code.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)]);
         }
 
-        // YAML / TOML keys
         if (["yaml", "yml", "toml", "ini", "conf", "env"].includes(l)) {
           code = code.replace(/^(\s*)([A-Za-z0-9_.-]+)(\s*[:=])/gm, '$1<span class="tok-prop">$2</span>$3');
           code = code.replace(/\b(true|false|null|yes|no)\b/gi, '<span class="tok-kw">$1</span>');
@@ -426,37 +394,415 @@ struct MarkdownPreviewView: NSViewRepresentable {
         return code.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)]);
       }
 
-      // ===== Offline UML Class Diagram SVG Renderer =====
-      function isUMLClassDiagram(lang, rawCode) {
+      // ===== Offline Diagram Router: Mermaid Flowchart + Mermaid UML + PlantUML =====
+      function detectDiagramKind(lang, rawCode) {
         const l = (lang || "").toLowerCase().trim();
-        if (["uml", "plantuml", "classdiagram", "class-diagram"].includes(l)) return true;
-        if (l === "mermaid" && /^\s*classDiagram\b/m.test(rawCode)) return true;
-        return false;
+        if (["mermaid", "mermaiduml", "mermaid-uml"].includes(l)) {
+          if (/^\s*(?:graph|flowchart)\b/m.test(rawCode)) return { type: "flowchart", badge: "MERMAID FLOWCHART" };
+          if (/^\s*classDiagram\b/m.test(rawCode)) return { type: "uml", badge: "MERMAID UML" };
+        }
+        if (["plantuml", "puml", "uml", "classdiagram", "class-diagram"].includes(l)) {
+          return { type: "uml", badge: "PLANTUML" };
+        }
+        if (/^\s*@startuml\b/m.test(rawCode)) return { type: "uml", badge: "PLANTUML" };
+        if (/^\s*classDiagram\b/m.test(rawCode)) return { type: "uml", badge: "MERMAID UML" };
+        if (/^\s*(?:graph|flowchart)\s+(?:TB|TD|LR|RL|BT)\b/m.test(rawCode)) return { type: "flowchart", badge: "MERMAID FLOWCHART" };
+        return null;
       }
 
-      function renderUMLClassDiagram(rawCode) {
+      // ===== 1. Offline Mermaid Flowchart Renderer (graph / flowchart + subgraph) =====
+      function renderMermaidFlowchart(rawCode, badgeLabel) {
+        const lines = rawCode.replace(/\r\n/g, "\n").split("\n");
+        let dir = "TB";
+        const nodes = new Map();
+        const edges = [];
+        const subgraphs = [];
+        const sgStack = [];
+
+        function ensureNode(id, label, shape) {
+          const cleanId = id.trim();
+          if (!cleanId) return null;
+          if (!nodes.has(cleanId)) {
+            nodes.set(cleanId, {
+              id: cleanId,
+              label: label || cleanId,
+              shape: shape || "rect",
+              subgraph: sgStack.length > 0 ? sgStack[sgStack.length - 1] : null
+            });
+          } else {
+            const n = nodes.get(cleanId);
+            if (label && n.label === n.id) n.label = label;
+            if (shape && n.shape === "rect") n.shape = shape;
+          }
+          return nodes.get(cleanId);
+        }
+
+        function parseNodeToken(tok) {
+          const t = tok.trim();
+          let m;
+          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(\[([\s\S]+?)\]\)$/))) {
+            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "pill");
+          }
+          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(\(([\s\S]+?)\)\)$/))) {
+            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "circle");
+          }
+          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\[([\s\S]+?)\]$/))) {
+            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "rect");
+          }
+          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(([\s\S]+?)\)$/))) {
+            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "round");
+          }
+          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\{([\s\S]+?)\}$/))) {
+            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "diamond");
+          }
+          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)$/))) {
+            return ensureNode(m[1], null, null);
+          }
+          return null;
+        }
+
+        // Edge regex supporting: -.label.->, -.->|label|, -.->, -->|label|, -- label -->, -->, ==>, ---
+        const edgeRegex = /\s*(?:-\.([^.]+?)\.->|-\.->(?:\|([^|]+)\|)?|-->(?:\|([^|]+)\|)?|--\s+([^-][^>\n]*?)\s+-->|==>(?:\|([^|]+)\|)?|---(?:\|([^|]+)\|)?)\s*/g;
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith("%%")) continue;
+
+          const headerMatch = line.match(/^(?:graph|flowchart)\s+(TB|TD|LR|RL|BT)\b/i);
+          if (headerMatch) {
+            const d = headerMatch[1].toUpperCase();
+            dir = (d === "LR" || d === "RL") ? "LR" : "TB";
+            continue;
+          }
+          if (/^(?:style|classDef|class|linkStyle|click)\b/.test(line)) continue;
+
+          const sgMatch = line.match(/^subgraph\s+(.+)$/i);
+          if (sgMatch) {
+            let sgTitle = sgMatch[1].trim();
+            const bracketTitle = sgTitle.match(/^[A-Za-z0-9_-]+\s*\[([^\]]+)\]$/);
+            if (bracketTitle) sgTitle = bracketTitle[1].trim();
+            sgTitle = sgTitle.replace(/^"|"$/g, "");
+            const sgObj = { id: "sg_" + subgraphs.length, title: sgTitle };
+            subgraphs.push(sgObj);
+            sgStack.push(sgObj.id);
+            continue;
+          }
+          if (line === "end") {
+            if (sgStack.length > 0) sgStack.pop();
+            continue;
+          }
+
+          // Split line by edges
+          edgeRegex.lastIndex = 0;
+          const matches = [];
+          let m;
+          while ((m = edgeRegex.exec(line)) !== null) {
+            const full = m[0].trim();
+            const dashed = full.startsWith("-.");
+            const thick = full.startsWith("==");
+            const noArrow = full.startsWith("---") && !full.includes(">");
+            const label = (m[1] || m[2] || m[3] || m[4] || m[5] || m[6] || "").trim();
+            matches.push({ index: m.index, length: m[0].length, dashed, thick, noArrow, label });
+          }
+
+          if (matches.length > 0) {
+            let cursor = 0;
+            const segments = [];
+            for (const em of matches) {
+              segments.push(line.slice(cursor, em.index).trim());
+              cursor = em.index + em.length;
+            }
+            segments.push(line.slice(cursor).trim());
+
+            for (let k = 0; k < matches.length; k++) {
+              const fromNode = parseNodeToken(segments[k]);
+              const toNode = parseNodeToken(segments[k + 1]);
+              if (fromNode && toNode) {
+                edges.push({
+                  from: fromNode.id,
+                  to: toNode.id,
+                  dashed: matches[k].dashed,
+                  thick: matches[k].thick,
+                  noArrow: matches[k].noArrow,
+                  label: matches[k].label
+                });
+              }
+            }
+          } else {
+            parseNodeToken(line);
+          }
+        }
+
+        const nodeList = Array.from(nodes.values());
+        if (nodeList.length === 0) {
+          return `<pre><span class="lang-badge">mermaid</span><code>${escapeHtml(rawCode)}</code></pre>`;
+        }
+
+        // Measure nodes (supporting <br/> multi-line text)
+        for (const n of nodeList) {
+          n.lines = n.label.split(/<br\s*\/?>|\n/i).map(s => s.trim()).filter(Boolean);
+          if (n.lines.length === 0) n.lines = [n.id];
+          const maxUnits = Math.max(6, ...n.lines.map(measureTextUnits));
+          n.w = Math.max(116, Math.ceil(maxUnits * 7.6) + 32);
+          n.h = Math.max(42, n.lines.length * 20 + 22);
+          if (n.shape === "diamond") {
+            n.w = Math.max(n.w + 26, 130);
+            n.h = Math.max(n.h + 18, 62);
+          }
+        }
+
+        // Longest-path topological layering
+        const rank = new Map(nodeList.map(n => [n.id, 0]));
+        for (let iter = 0; iter < nodeList.length; iter++) {
+          let changed = false;
+          for (const e of edges) {
+            if (e.from === e.to) continue;
+            const nr = (rank.get(e.from) || 0) + 1;
+            if (nr > (rank.get(e.to) || 0) && nr < nodeList.length) {
+              rank.set(e.to, nr);
+              changed = true;
+            }
+          }
+          if (!changed) break;
+        }
+
+        const layerMap = new Map();
+        for (const n of nodeList) {
+          const r = rank.get(n.id) || 0;
+          if (!layerMap.has(r)) layerMap.set(r, []);
+          layerMap.get(r).push(n);
+        }
+
+        // Sort nodes within each layer so same-subgraph nodes stay grouped
+        const sgOrder = new Map(subgraphs.map((sg, i) => [sg.id, i]));
+        for (const list of layerMap.values()) {
+          list.sort((a, b) => {
+            const sa = a.subgraph != null ? (sgOrder.get(a.subgraph) ?? 99) : 99;
+            const sb = b.subgraph != null ? (sgOrder.get(b.subgraph) ?? 99) : 99;
+            return sa - sb;
+          });
+        }
+
+        const layerKeys = Array.from(layerMap.keys()).sort((a, b) => a - b);
+        const hGap = 34;
+        const vGap = 62;
+        const padX = 44;
+        const padY = 44;
+        let totalW = 420;
+        let totalH = 200;
+
+        if (dir === "LR") {
+          const colHeights = layerKeys.map(k => {
+            const list = layerMap.get(k);
+            return list.reduce((acc, n) => acc + n.h, 0) + Math.max(0, list.length - 1) * 28;
+          });
+          totalH = Math.max(200, ...colHeights) + padY * 2;
+          let curX = padX;
+          for (let idx = 0; idx < layerKeys.length; idx++) {
+            const list = layerMap.get(layerKeys[idx]);
+            const colH = colHeights[idx];
+            let curY = (totalH - colH) / 2;
+            const colW = Math.max(...list.map(n => n.w));
+            for (const n of list) {
+              n.x = curX + (colW - n.w) / 2;
+              n.y = curY;
+              curY += n.h + 28;
+            }
+            curX += colW + hGap + 34;
+          }
+          totalW = Math.max(420, curX - hGap - 34 + padX);
+        } else {
+          const rowWidths = layerKeys.map(k => {
+            const list = layerMap.get(k);
+            return list.reduce((acc, n) => acc + n.w, 0) + Math.max(0, list.length - 1) * hGap;
+          });
+          totalW = Math.max(420, ...rowWidths) + padX * 2;
+          let curY = padY;
+          for (let idx = 0; idx < layerKeys.length; idx++) {
+            const list = layerMap.get(layerKeys[idx]);
+            const rowW = rowWidths[idx];
+            let curX = (totalW - rowW) / 2;
+            const rowH = Math.max(...list.map(n => n.h));
+            for (const n of list) {
+              n.x = curX;
+              n.y = curY + (rowH - n.h) / 2;
+              curX += n.w + hGap;
+            }
+            curY += rowH + vGap;
+          }
+          totalH = Math.max(200, curY - vGap + padY);
+        }
+
+        const uid = "f" + Math.random().toString(36).slice(2, 7);
+        let svgParts = [];
+        svgParts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}" width="${Math.ceil(totalW)}" height="${Math.ceil(totalH)}">`);
+        svgParts.push(`<defs>
+          <marker id="${uid}-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="9" markerHeight="9" orient="auto">
+            <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#8E96B0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+          <marker id="${uid}-arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="9" markerHeight="9" orient="auto">
+            <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#7AA2F7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>`);
+
+        // Render subgraph containers behind nodes
+        for (const sg of subgraphs) {
+          const members = nodeList.filter(n => n.subgraph === sg.id);
+          if (members.length === 0) continue;
+          const minX = Math.min(...members.map(n => n.x)) - 16;
+          const minY = Math.min(...members.map(n => n.y)) - 30;
+          const maxX = Math.max(...members.map(n => n.x + n.w)) + 16;
+          const maxY = Math.max(...members.map(n => n.y + n.h)) + 14;
+          svgParts.push(`<rect x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}" rx="12" fill="#7AA2F7" fill-opacity="0.045" stroke="#363B52" stroke-width="1.2" stroke-dasharray="5 4"/>`);
+          svgParts.push(`<text x="${minX + 12}" y="${minY + 18}" fill="#8B96B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600">${escapeHtml(sg.title)}</text>`);
+        }
+
+        // Render edges
+        for (const e of edges) {
+          const from = nodes.get(e.from);
+          const to = nodes.get(e.to);
+          if (!from || !to) continue;
+
+          const ax = from.x + from.w / 2, ay = from.y + from.h / 2;
+          const bx = to.x + to.w / 2, by = to.y + to.h / 2;
+          let x1, y1, x2, y2, pathD;
+
+          if (dir === "LR" || Math.abs(ay - by) <= 22) {
+            if (ax < bx) {
+              x1 = from.x + from.w; y1 = ay;
+              x2 = to.x; y2 = by;
+            } else {
+              x1 = from.x; y1 = ay;
+              x2 = to.x + to.w; y2 = by;
+            }
+            const midX = (x1 + x2) / 2;
+            pathD = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+          } else {
+            if (ay < by) {
+              x1 = ax; y1 = from.y + from.h;
+              x2 = bx; y2 = to.y;
+            } else {
+              x1 = ax; y1 = from.y;
+              x2 = bx; y2 = to.y + to.h;
+            }
+            const midY = (y1 + y2) / 2;
+            pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+          }
+
+          const stroke = e.dashed ? "#7AA2F7" : "#8E96B0";
+          const sw = e.thick ? "2.4" : "1.4";
+          const dashAttr = e.dashed ? ` stroke-dasharray="5 4"` : "";
+          const markerAttr = e.noArrow ? "" : ` marker-end="url(#${uid}-${e.dashed ? "arrow-accent" : "arrow"})"`;
+          svgParts.push(`<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}"${dashAttr}${markerAttr}/>`);
+
+          if (e.label) {
+            const lx = (x1 + x2) / 2;
+            const ly = (y1 + y2) / 2;
+            const pillW = Math.max(38, Math.ceil(measureTextUnits(e.label) * 7.0) + 16);
+            svgParts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="20" rx="10" fill="#1B1D27" stroke="#31364A" stroke-width="1"/>`);
+            svgParts.push(`<text x="${lx}" y="${ly + 4}" text-anchor="middle" fill="#B6C2E8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11">${escapeHtml(e.label)}</text>`);
+          }
+        }
+
+        // Render nodes
+        for (const n of nodeList) {
+          svgParts.push(`<g transform="translate(${n.x}, ${n.y})">`);
+          if (n.shape === "diamond") {
+            const mx = n.w / 2, my = n.h / 2;
+            svgParts.push(`<polygon points="${mx},0 ${n.w},${my} ${mx},${n.h} 0,${my}" fill="#1E212E" stroke="#454C66" stroke-width="1.25"/>`);
+          } else if (n.shape === "pill" || n.shape === "circle") {
+            svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="${n.h / 2}" fill="#1E212E" stroke="#454C66" stroke-width="1.25"/>`);
+          } else {
+            const rx = n.shape === "round" ? 14 : 9;
+            svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="${rx}" fill="#1C1F2B" stroke="#3A4056" stroke-width="1.2"/>`);
+          }
+
+          const lineH = 19;
+          const startY = (n.h - (n.lines.length - 1) * lineH) / 2 + 4;
+          n.lines.forEach((txt, idx) => {
+            const y = startY + idx * lineH;
+            svgParts.push(`<text x="${n.w / 2}" y="${y}" text-anchor="middle" fill="#E6E9F4" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5">${escapeHtml(txt)}</text>`);
+          });
+          svgParts.push(`</g>`);
+        }
+
+        svgParts.push(`</svg>`);
+        return `<div class="uml-box"><div class="uml-badge">${escapeHtml(badgeLabel || "MERMAID FLOWCHART")}</div>${svgParts.join("")}</div>`;
+      }
+
+      // ===== 2. Offline Mermaid UML & PlantUML Class Diagram Renderer =====
+      function normalizeGenerics(str) {
+        return str.replace(/~([^~]+)~/g, "<$1>");
+      }
+
+      function normalizeUMLOperator(rawOp) {
+        let op = rawOp.replace(/-(?:up|down|left|right|u|d|l|r)(?=-|>|\||\*|o)/gi, "-");
+        op = op.replace(/\.(?:up|down|left|right|u|d|l|r)(?=\.|>|\|)/gi, ".");
+        op = op.replace(/-{2,}/g, "--").replace(/\.{2,}/g, "..");
+
+        if (op === "<|--" || op === "<|-") return "<|--";
+        if (op === "--|>" || op === "-|>") return "--|>";
+        if (op === "<|.." || op === "<|.") return "<|..";
+        if (op === "..|>" || op === ".|>") return "..|>";
+        if (op === "*--" || op === "*-" || op === "*-->" || op === "*->") return "*--";
+        if (op === "--*" || op === "-*" || op === "<--*" || op === "<-*") return "--*";
+        if (op === "o--" || op === "o-" || op === "o-->" || op === "o->") return "o--";
+        if (op === "--o" || op === "-o" || op === "<--o" || op === "<-o") return "--o";
+        if (op === "..>" || op === ".>") return "..>";
+        if (op === "<.." || op === "<.") return "<..";
+        if (op === "-->" || op === "->") return "-->";
+        if (op === "<--" || op === "<-") return "<--";
+        if (op === "..") return "..";
+        return "--";
+      }
+
+      function renderUMLClassDiagram(rawCode, dialectLabel) {
         const lines = rawCode.replace(/\r\n/g, "\n").split("\n");
         const classes = new Map();
+        const aliasMap = new Map();
         const edges = [];
+        let layoutDir = "TB";
 
-        function ensureClass(name) {
-          const clean = name.trim().replace(/^["`]|["`]$/g, "");
-          if (!clean) return null;
-          if (!classes.has(clean)) {
-            classes.set(clean, { name: clean, stereotype: "", attrs: [], methods: [] });
+        function resolveId(rawName) {
+          const key = rawName.trim().replace(/^["`]|["`]$/g, "");
+          return aliasMap.get(key) || key;
+        }
+
+        function ensureClass(rawId, displayName) {
+          const id = resolveId(rawId);
+          if (!id) return null;
+          if (!classes.has(id)) {
+            classes.set(id, {
+              id,
+              name: normalizeGenerics(displayName || id),
+              stereotype: "",
+              attrs: [],
+              methods: []
+            });
+          } else if (displayName && classes.get(id).name === id) {
+            classes.get(id).name = normalizeGenerics(displayName);
           }
-          return classes.get(clean);
+          return classes.get(id);
         }
 
         function addMember(cls, rawMember) {
-          const m = rawMember.trim();
+          let m = rawMember.trim();
           if (!m || m.startsWith("%%") || m.startsWith("'")) return;
+          if (/^[-.=_]{2,}.*[-.=_]{0,}$/.test(m) && !/[A-Za-z0-9_]+\s*\(/.test(m) && !/^[+#\-~]/.test(m)) return;
           const stMatch = m.match(/^<<([^>]+)>>$/);
           if (stMatch) {
             cls.stereotype = stMatch[1].trim();
             return;
           }
-          if (m.includes("(") && m.includes(")")) {
+          const isFieldHint = /\{field\}/i.test(m);
+          const isMethodHint = /\{method\}/i.test(m);
+          m = m.replace(/\{(static|abstract|field|method)\}/gi, (_, tag) => {
+            const t = tag.toLowerCase();
+            return (t === "static" || t === "abstract") ? `[${t}] ` : "";
+          }).trim();
+          m = normalizeGenerics(m);
+          if (!m) return;
+          if (isMethodHint || (!isFieldHint && m.includes("(") && m.includes(")"))) {
             cls.methods.push(m);
           } else {
             cls.attrs.push(m);
@@ -464,11 +810,21 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
 
         let currentClass = null;
+        let containerDepth = 0;
+
         for (const rawLine of lines) {
           const line = rawLine.trim();
-          if (!line || line === "classDiagram" || line === "@startuml" || line === "@enduml" || line.startsWith("%%") || line.startsWith("'")) {
+          if (!line || line === "classDiagram" || /^@(start|end)uml\b/i.test(line) || line.startsWith("%%") || line.startsWith("'")) {
             continue;
           }
+          if (/^(direction\s+LR|direction\s+RL|left\s+to\s+right\s+direction)$/i.test(line)) {
+            layoutDir = "LR";
+            continue;
+          }
+          if (/^(direction\s+TB|direction\s+TD|direction\s+BT|top\s+to\s+bottom\s+direction|skinparam\b|title\b|hide\b|show\b|set\b|note\b|end\s+note\b)/i.test(line)) {
+            continue;
+          }
+
           if (currentClass) {
             if (line === "}") {
               currentClass = null;
@@ -478,29 +834,75 @@ struct MarkdownPreviewView: NSViewRepresentable {
             continue;
           }
 
-          // class / interface / abstract class / enum block
-          const blockMatch = line.match(/^(?:(abstract\s+class|interface|enum|class)\s+)([A-Za-z0-9_.\u4e00-\u9fff]+)(?:\s*<<([^>]+)>>)?\s*(\{)?\s*$/);
-          if (blockMatch) {
-            const kind = blockMatch[1];
-            const cls = ensureClass(blockMatch[2]);
-            if (blockMatch[3]) cls.stereotype = blockMatch[3].trim();
-            else if (kind === "interface") cls.stereotype = "interface";
-            else if (kind === "abstract class") cls.stereotype = "abstract";
-            else if (kind === "enum") cls.stereotype = "enum";
-            if (blockMatch[4] === "{") {
-              currentClass = cls;
-            }
+          if (/^(package|namespace|together)\b.*\{\s*$/i.test(line)) {
+            containerDepth++;
+            continue;
+          }
+          if (line === "}") {
+            if (containerDepth > 0) containerDepth--;
             continue;
           }
 
-          // Relationship line: A <|-- B : label
-          const relMatch = line.match(/^([A-Za-z0-9_.\u4e00-\u9fff]+)\s*(?:"([^"]*)"\s*)?(<\|--|--\|>|<\|\.\.|\.\.\|>|\*--|--\*|o--|--o|<--|-->|<\.\.|\.\.>|--) \s*(?:"([^"]*)"\s*)?([A-Za-z0-9_.\u4e00-\u9fff]+)(?:\s*:\s*(.+))?$/);
+          const aliasDecl = line.match(/^(abstract\s+class|abstract|interface|enum|struct|record|entity|class)\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff]+)(?:\s*<<([^>]+)>>)?(?:\s+extends\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+implements\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?\s*(\{)?\s*$/i);
+          if (aliasDecl) {
+            const kind = aliasDecl[1].toLowerCase();
+            const display = aliasDecl[2];
+            const alias = aliasDecl[3];
+            aliasMap.set(alias, alias);
+            const cls = ensureClass(alias, display);
+            if (aliasDecl[4]) cls.stereotype = aliasDecl[4].trim();
+            else if (kind === "interface") cls.stereotype = "interface";
+            else if (kind.startsWith("abstract")) cls.stereotype = "abstract";
+            else if (kind === "enum") cls.stereotype = "enum";
+            else if (kind === "struct") cls.stereotype = "struct";
+            if (aliasDecl[5]) {
+              for (const p of aliasDecl[5].split(",")) {
+                const pt = p.trim(); if (pt) { ensureClass(pt); edges.push({ left: pt, right: alias, op: "<|--", label: "", cardLeft: "", cardRight: "" }); }
+              }
+            }
+            if (aliasDecl[6]) {
+              for (const iface of aliasDecl[6].split(",")) {
+                const it = iface.trim(); if (it) { ensureClass(it); edges.push({ left: it, right: alias, op: "<|..", label: "", cardLeft: "", cardRight: "" }); }
+              }
+            }
+            if (aliasDecl[7] === "{") currentClass = cls;
+            continue;
+          }
+
+          const blockMatch = line.match(/^(abstract\s+class|abstract|interface|enum|struct|record|entity|class)\s+([A-Za-z0-9_.~<>\u4e00-\u9fff]+)(?:\s*<<([^>]+)>>)?(?:\s+extends\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+implements\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?\s*(\{)?\s*$/i);
+          if (blockMatch) {
+            const kind = blockMatch[1].toLowerCase();
+            const rawName = blockMatch[2];
+            const baseId = rawName.replace(/[~<].*$/, "");
+            const cls = ensureClass(baseId, rawName);
+            if (blockMatch[3]) cls.stereotype = blockMatch[3].trim();
+            else if (kind === "interface") cls.stereotype = "interface";
+            else if (kind.startsWith("abstract")) cls.stereotype = "abstract";
+            else if (kind === "enum") cls.stereotype = "enum";
+            else if (kind === "struct") cls.stereotype = "struct";
+            if (blockMatch[4]) {
+              for (const p of blockMatch[4].split(",")) {
+                const pt = p.trim(); if (pt) { ensureClass(pt); edges.push({ left: pt, right: baseId, op: "<|--", label: "", cardLeft: "", cardRight: "" }); }
+              }
+            }
+            if (blockMatch[5]) {
+              for (const iface of blockMatch[5].split(",")) {
+                const it = iface.trim(); if (it) { ensureClass(it); edges.push({ left: it, right: baseId, op: "<|..", label: "", cardLeft: "", cardRight: "" }); }
+              }
+            }
+            if (blockMatch[6] === "{") currentClass = cls;
+            continue;
+          }
+
+          const relMatch = line.match(/^([A-Za-z0-9_.\u4e00-\u9fff]+)\s*(?:"([^"]*)"\s*)?((?:<\||\*|o|<)?(?:-(?:up|down|left|right|u|d|l|r)-|-{1,4}|\.(?:up|down|left|right|u|d|l|r)\.|\.{1,4})(?:\|>|\*|o|>)?)(?:\s*"([^"]*)")?\s+([A-Za-z0-9_.\u4e00-\u9fff]+)(?:\s*:\s*(.+))?$/i);
           if (relMatch) {
-            const left = relMatch[1];
+            const opRaw = relMatch[3];
+            if (/^[-.]$/.test(opRaw)) continue;
+            const left = resolveId(relMatch[1]);
             const cardLeft = relMatch[2] || "";
-            const op = relMatch[3];
+            const op = normalizeUMLOperator(opRaw);
             const cardRight = relMatch[4] || "";
-            const right = relMatch[5];
+            const right = resolveId(relMatch[5]);
             const label = (relMatch[6] || "").trim();
             ensureClass(left);
             ensureClass(right);
@@ -508,7 +910,6 @@ struct MarkdownPreviewView: NSViewRepresentable {
             continue;
           }
 
-          // Single-line member: ClassName : +String title
           const memberMatch = line.match(/^([A-Za-z0-9_.\u4e00-\u9fff]+)\s*:\s*(.+)$/);
           if (memberMatch) {
             const cls = ensureClass(memberMatch[1]);
@@ -519,18 +920,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
 
         const nodes = Array.from(classes.values());
         if (nodes.length === 0) {
-          return `<pre><span class="lang-badge">uml</span><code>${escapeHtml(rawCode)}</code></pre>`;
+          return `<pre><span class="lang-badge">${escapeHtml(dialectLabel || "uml")}</span><code>${escapeHtml(rawCode)}</code></pre>`;
         }
 
-        // Measure each class box
         const charW = 7.6;
         for (const n of nodes) {
           const allLines = [n.name, n.stereotype ? `«${n.stereotype}»` : "", ...n.attrs, ...n.methods];
-          const maxChars = Math.max(12, ...allLines.map(s => {
-            let len = 0;
-            for (const ch of s) len += ch.charCodeAt(0) > 255 ? 1.8 : 1;
-            return len;
-          }));
+          const maxChars = Math.max(12, ...allLines.map(measureTextUnits));
           n.w = Math.max(176, Math.ceil(maxChars * charW) + 34);
           const headerH = n.stereotype ? 50 : 36;
           const attrH = n.attrs.length > 0 ? n.attrs.length * 20 + 14 : 10;
@@ -541,8 +937,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
           n.h = headerH + attrH + methH;
         }
 
-        // Assign hierarchical ranks (parents on top for inheritance/realization/composition/aggregation)
-        const rank = new Map(nodes.map(n => [n.name, 0]));
+        const rank = new Map(nodes.map(n => [n.id, 0]));
         for (let iter = 0; iter < nodes.length; iter++) {
           for (const e of edges) {
             let parent = null, child = null;
@@ -564,49 +959,71 @@ struct MarkdownPreviewView: NSViewRepresentable {
           }
         }
 
-        // Group into rows; if all rank 0 and >3 nodes, wrap into 3-col grid
-        const rowMap = new Map();
+        const layerMap = new Map();
         const maxRank = Math.max(...rank.values());
         if (maxRank === 0 && nodes.length > 3) {
           nodes.forEach((n, idx) => {
             const r = Math.floor(idx / 3);
-            if (!rowMap.has(r)) rowMap.set(r, []);
-            rowMap.get(r).push(n);
+            if (!layerMap.has(r)) layerMap.set(r, []);
+            layerMap.get(r).push(n);
           });
         } else {
           for (const n of nodes) {
-            const r = rank.get(n.name) || 0;
-            if (!rowMap.has(r)) rowMap.set(r, []);
-            rowMap.get(r).push(n);
+            const r = rank.get(n.id) || 0;
+            if (!layerMap.has(r)) layerMap.set(r, []);
+            layerMap.get(r).push(n);
           }
         }
 
-        const rowKeys = Array.from(rowMap.keys()).sort((a, b) => a - b);
-        const hGap = 44;
+        const layerKeys = Array.from(layerMap.keys()).sort((a, b) => a - b);
+        const hGap = 48;
         const vGap = 64;
         const padX = 28;
         const padY = 26;
+        let totalW = 360;
+        let totalH = 160;
 
-        const rowWidths = rowKeys.map(r => {
-          const list = rowMap.get(r);
-          return list.reduce((acc, n) => acc + n.w, 0) + Math.max(0, list.length - 1) * hGap;
-        });
-        const totalW = Math.max(360, ...rowWidths) + padX * 2;
-
-        let curY = padY;
-        for (let idx = 0; idx < rowKeys.length; idx++) {
-          const list = rowMap.get(rowKeys[idx]);
-          const rowW = rowWidths[idx];
-          let curX = (totalW - rowW) / 2;
-          const rowH = Math.max(...list.map(n => n.h));
-          for (const n of list) {
-            n.x = curX;
-            n.y = curY;
-            curX += n.w + hGap;
+        if (layoutDir === "LR") {
+          const colHeights = layerKeys.map(k => {
+            const list = layerMap.get(k);
+            return list.reduce((acc, n) => acc + n.h, 0) + Math.max(0, list.length - 1) * 32;
+          });
+          totalH = Math.max(180, ...colHeights) + padY * 2;
+          let curX = padX;
+          for (let idx = 0; idx < layerKeys.length; idx++) {
+            const list = layerMap.get(layerKeys[idx]);
+            const colH = colHeights[idx];
+            let curY = (totalH - colH) / 2;
+            const colW = Math.max(...list.map(n => n.w));
+            for (const n of list) {
+              n.x = curX + (colW - n.w) / 2;
+              n.y = curY;
+              curY += n.h + 32;
+            }
+            curX += colW + hGap + 20;
           }
-          curY += rowH + vGap;
+          totalW = Math.max(360, curX - hGap - 20 + padX);
+        } else {
+          const rowWidths = layerKeys.map(k => {
+            const list = layerMap.get(k);
+            return list.reduce((acc, n) => acc + n.w, 0) + Math.max(0, list.length - 1) * hGap;
+          });
+          totalW = Math.max(360, ...rowWidths) + padX * 2;
+          let curY = padY;
+          for (let idx = 0; idx < layerKeys.length; idx++) {
+            const list = layerMap.get(layerKeys[idx]);
+            const rowW = rowWidths[idx];
+            let curX = (totalW - rowW) / 2;
+            const rowH = Math.max(...list.map(n => n.h));
+            for (const n of list) {
+              n.x = curX;
+              n.y = curY;
+              curX += n.w + hGap;
+            }
+            curY += rowH + vGap;
+          }
+          totalH = Math.max(160, curY - vGap + padY);
         }
-        const totalH = Math.max(160, curY - vGap + padY);
 
         function colorMember(m) {
           const esc = escapeHtml(m);
@@ -617,45 +1034,45 @@ struct MarkdownPreviewView: NSViewRepresentable {
           return esc;
         }
 
-        // Build SVG
+        const uid = "u" + Math.random().toString(36).slice(2, 7);
         let svgParts = [];
         svgParts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}" width="${Math.ceil(totalW)}" height="${Math.ceil(totalH)}">`);
         svgParts.push(`<defs>
-          <marker id="uml-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse">
+          <marker id="${uid}-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse">
             <path d="M 1 1.5 L 11 6 L 1 10.5 Z" fill="#13141A" stroke="#7AA2F7" stroke-width="1.4"/>
           </marker>
-          <marker id="uml-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+          <marker id="${uid}-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
             <path d="M 1.5 1.5 L 9 5 L 1.5 8.5" fill="none" stroke="#8E96B0" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
           </marker>
-          <marker id="uml-comp" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="13" markerHeight="10" orient="auto-start-reverse">
+          <marker id="${uid}-comp" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="13" markerHeight="10" orient="auto-start-reverse">
             <path d="M 1 5 L 7 1.2 L 13 5 L 7 8.8 Z" fill="#7AA2F7" stroke="#7AA2F7" stroke-width="1.2"/>
           </marker>
-          <marker id="uml-agg" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="13" markerHeight="10" orient="auto-start-reverse">
+          <marker id="${uid}-agg" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="13" markerHeight="10" orient="auto-start-reverse">
             <path d="M 1 5 L 7 1.2 L 13 5 L 7 8.8 Z" fill="#13141A" stroke="#7AA2F7" stroke-width="1.3"/>
           </marker>
         </defs>`);
 
-        // Render edges first
         for (const e of edges) {
           const a = classes.get(e.left);
           const b = classes.get(e.right);
           if (!a || !b) continue;
 
-          // Normalize direction so marker sits on target end
-          let from = a, to = b, markerEnd = "", markerStart = "", dashed = false, stroke = "#8E96B0";
+          let from = a, to = b, markerEnd = "", dashed = false, stroke = "#8E96B0";
+          let fromCard = e.cardLeft, toCard = e.cardRight;
           switch (e.op) {
-            case "<|--": from = b; to = a; markerEnd = "url(#uml-inherit)"; stroke = "#7AA2F7"; break;
-            case "--|>": from = a; to = b; markerEnd = "url(#uml-inherit)"; stroke = "#7AA2F7"; break;
-            case "<|..": from = b; to = a; markerEnd = "url(#uml-inherit)"; dashed = true; stroke = "#7AA2F7"; break;
-            case "..|>": from = a; to = b; markerEnd = "url(#uml-inherit)"; dashed = true; stroke = "#7AA2F7"; break;
-            case "*--":  from = b; to = a; markerEnd = "url(#uml-comp)"; stroke = "#7AA2F7"; break;
-            case "--*":  from = a; to = b; markerEnd = "url(#uml-comp)"; stroke = "#7AA2F7"; break;
-            case "o--":  from = b; to = a; markerEnd = "url(#uml-agg)"; stroke = "#7AA2F7"; break;
-            case "--o":  from = a; to = b; markerEnd = "url(#uml-agg)"; stroke = "#7AA2F7"; break;
-            case "..>":  from = a; to = b; markerEnd = "url(#uml-arrow)"; dashed = true; break;
-            case "<..":  from = b; to = a; markerEnd = "url(#uml-arrow)"; dashed = true; break;
-            case "-->":  from = a; to = b; markerEnd = "url(#uml-arrow)"; break;
-            case "<--":  from = b; to = a; markerEnd = "url(#uml-arrow)"; break;
+            case "<|--": from = b; to = a; fromCard = e.cardRight; toCard = e.cardLeft; markerEnd = `url(#${uid}-inherit)`; stroke = "#7AA2F7"; break;
+            case "--|>": from = a; to = b; markerEnd = `url(#${uid}-inherit)`; stroke = "#7AA2F7"; break;
+            case "<|..": from = b; to = a; fromCard = e.cardRight; toCard = e.cardLeft; markerEnd = `url(#${uid}-inherit)`; dashed = true; stroke = "#7AA2F7"; break;
+            case "..|>": from = a; to = b; markerEnd = `url(#${uid}-inherit)`; dashed = true; stroke = "#7AA2F7"; break;
+            case "*--":  from = b; to = a; fromCard = e.cardRight; toCard = e.cardLeft; markerEnd = `url(#${uid}-comp)`; stroke = "#7AA2F7"; break;
+            case "--*":  from = a; to = b; markerEnd = `url(#${uid}-comp)`; stroke = "#7AA2F7"; break;
+            case "o--":  from = b; to = a; fromCard = e.cardRight; toCard = e.cardLeft; markerEnd = `url(#${uid}-agg)`; stroke = "#7AA2F7"; break;
+            case "--o":  from = a; to = b; markerEnd = `url(#${uid}-agg)`; stroke = "#7AA2F7"; break;
+            case "..>":  from = a; to = b; markerEnd = `url(#${uid}-arrow)`; dashed = true; break;
+            case "<..":  from = b; to = a; fromCard = e.cardRight; toCard = e.cardLeft; markerEnd = `url(#${uid}-arrow)`; dashed = true; break;
+            case "-->":  from = a; to = b; markerEnd = `url(#${uid}-arrow)`; break;
+            case "<--":  from = b; to = a; fromCard = e.cardRight; toCard = e.cardLeft; markerEnd = `url(#${uid}-arrow)`; break;
+            case "..":   from = a; to = b; dashed = true; break;
             default:     from = a; to = b; break;
           }
 
@@ -663,19 +1080,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
           const bx = to.x + to.w / 2, by = to.y + to.h / 2;
           let x1, y1, x2, y2, pathD;
 
-          if (Math.abs(ay - by) > 20) {
-            // Vertical connection
-            if (ay > by) {
-              x1 = ax; y1 = from.y;
-              x2 = bx; y2 = to.y + to.h;
-            } else {
-              x1 = ax; y1 = from.y + from.h;
-              x2 = bx; y2 = to.y;
-            }
-            const midY = (y1 + y2) / 2;
-            pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-          } else {
-            // Horizontal connection
+          if (from === to) {
+            x1 = from.x + from.w; y1 = from.y + 20;
+            x2 = from.x + from.w; y2 = from.y + from.h - 20;
+            pathD = `M ${x1} ${y1} C ${x1 + 36} ${y1}, ${x2 + 36} ${y2}, ${x2} ${y2}`;
+          } else if (layoutDir === "LR" || Math.abs(ay - by) <= 20) {
             if (ax < bx) {
               x1 = from.x + from.w; y1 = ay;
               x2 = to.x; y2 = by;
@@ -685,23 +1094,41 @@ struct MarkdownPreviewView: NSViewRepresentable {
             }
             const midX = (x1 + x2) / 2;
             pathD = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+          } else {
+            if (ay > by) {
+              x1 = ax; y1 = from.y;
+              x2 = bx; y2 = to.y + to.h;
+            } else {
+              x1 = ax; y1 = from.y + from.h;
+              x2 = bx; y2 = to.y;
+            }
+            const midY = (y1 + y2) / 2;
+            pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
           }
 
           const dashAttr = dashed ? ` stroke-dasharray="5 4"` : "";
           const mEndAttr = markerEnd ? ` marker-end="${markerEnd}"` : "";
-          const mStartAttr = markerStart ? ` marker-start="${markerStart}"` : "";
-          svgParts.push(`<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="1.4"${dashAttr}${mEndAttr}${mStartAttr}/>`);
+          svgParts.push(`<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="1.4"${dashAttr}${mEndAttr}/>`);
 
+          if (fromCard) {
+            const cx = x1 + (x2 - x1) * 0.14;
+            const cy = y1 + (y2 - y1) * 0.14 - 5;
+            svgParts.push(`<text x="${cx}" y="${cy}" text-anchor="middle" fill="#9AA2BC" font-family="SF Mono, Menlo, monospace" font-size="10.5">${escapeHtml(fromCard)}</text>`);
+          }
+          if (toCard) {
+            const cx = x1 + (x2 - x1) * 0.86;
+            const cy = y1 + (y2 - y1) * 0.86 - 5;
+            svgParts.push(`<text x="${cx}" y="${cy}" text-anchor="middle" fill="#9AA2BC" font-family="SF Mono, Menlo, monospace" font-size="10.5">${escapeHtml(toCard)}</text>`);
+          }
           if (e.label) {
             const lx = (x1 + x2) / 2;
-            const ly = (y1 + y2) / 2 - 6;
-            const pillW = Math.max(40, e.label.length * 7.2 + 14);
+            const ly = (y1 + y2) / 2 - 4;
+            const pillW = Math.max(40, Math.ceil(measureTextUnits(e.label) * 7.2) + 16);
             svgParts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="18" rx="9" fill="#1C1E28" stroke="#2F3344" stroke-width="1"/>`);
             svgParts.push(`<text x="${lx}" y="${ly + 3}" text-anchor="middle" fill="#A9B1D6" font-family="SF Mono, Menlo, monospace" font-size="11">${escapeHtml(e.label)}</text>`);
           }
         }
 
-        // Render class cards
         for (const n of nodes) {
           svgParts.push(`<g transform="translate(${n.x}, ${n.y})">`);
           svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="10" fill="#1B1D26" stroke="#34384A" stroke-width="1.2"/>`);
@@ -714,20 +1141,16 @@ struct MarkdownPreviewView: NSViewRepresentable {
             svgParts.push(`<text x="${n.w / 2}" y="23" text-anchor="middle" fill="#EEF0F8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600">${escapeHtml(n.name)}</text>`);
           }
 
-          // Divider 1
           svgParts.push(`<line x1="0" y1="${n.headerH}" x2="${n.w}" y2="${n.headerH}" stroke="#34384A" stroke-width="1"/>`);
 
-          // Attributes
           n.attrs.forEach((attr, idx) => {
             const y = n.headerH + 18 + idx * 20;
             svgParts.push(`<text x="12" y="${y}" fill="#C8CDD9" font-family="SF Mono, Menlo, monospace" font-size="12">${colorMember(attr)}</text>`);
           });
 
-          // Divider 2
           const div2Y = n.headerH + n.attrH;
           svgParts.push(`<line x1="0" y1="${div2Y}" x2="${n.w}" y2="${div2Y}" stroke="#2A2E3D" stroke-width="1"/>`);
 
-          // Methods
           n.methods.forEach((meth, idx) => {
             const y = div2Y + 18 + idx * 20;
             svgParts.push(`<text x="12" y="${y}" fill="#B7C5E8" font-family="SF Mono, Menlo, monospace" font-size="12">${colorMember(meth)}</text>`);
@@ -737,7 +1160,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
 
         svgParts.push(`</svg>`);
-        return `<div class="uml-box"><div class="uml-badge">UML CLASS DIAGRAM</div>${svgParts.join("")}</div>`;
+        return `<div class="uml-box"><div class="uml-badge">${escapeHtml(dialectLabel || "UML CLASS DIAGRAM")}</div>${svgParts.join("")}</div>`;
       }
 
       function parseInline(text) {
@@ -787,8 +1210,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
             }
             if (i < lines.length) i++;
             const rawBlock = codeLines.join("\n");
-            if (isUMLClassDiagram(lang, rawBlock)) {
-              html.push(renderUMLClassDiagram(rawBlock));
+            const diagram = detectDiagramKind(lang, rawBlock);
+            if (diagram) {
+              if (diagram.type === "flowchart") {
+                html.push(renderMermaidFlowchart(rawBlock, diagram.badge));
+              } else {
+                html.push(renderUMLClassDiagram(rawBlock, diagram.badge));
+              }
             } else {
               const badge = lang ? `<span class="lang-badge">${escapeHtml(lang)}</span>` : "";
               const highlighted = highlightCode(rawBlock, lang);
