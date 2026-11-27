@@ -6,6 +6,8 @@ struct ImagePreviewView: View {
     let url: URL
     @ObservedObject var state: AppState
 
+    private var p: ThemePalette { state.theme.palette }
+
     private var isSVG: Bool {
         url.pathExtension.lowercased() == "svg"
     }
@@ -34,16 +36,15 @@ struct ImagePreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Compact image toolbar
             HStack(spacing: 12) {
                 Text(pixelSizeText)
                     .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.62))
+                    .foregroundStyle(p.textSecondary)
 
                 if !fileSizeText.isEmpty {
                     Text("· \(fileSizeText)")
                         .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(Color(white: 0.50))
+                        .foregroundStyle(p.textMuted)
                 }
 
                 Spacer()
@@ -58,9 +59,9 @@ struct ImagePreviewView: View {
                         .padding(.vertical, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 5)
-                                .fill(state.imageFitToWindow ? Color(red: 0.478, green: 0.635, blue: 0.969).opacity(0.24) : Color.white.opacity(0.06))
+                                .fill(state.imageFitToWindow ? p.accentSoftBg : p.surfaceHover)
                         )
-                        .foregroundStyle(state.imageFitToWindow ? Color(red: 0.68, green: 0.80, blue: 1.0) : Color(white: 0.78))
+                        .foregroundStyle(state.imageFitToWindow ? p.accent : p.textSecondary)
                 }
                 .buttonStyle(.plain)
 
@@ -74,9 +75,9 @@ struct ImagePreviewView: View {
                         .padding(.vertical, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 5)
-                                .fill(!state.imageFitToWindow && abs(state.imageZoom - 1.0) < 0.01 ? Color(red: 0.478, green: 0.635, blue: 0.969).opacity(0.24) : Color.white.opacity(0.06))
+                                .fill(!state.imageFitToWindow && abs(state.imageZoom - 1.0) < 0.01 ? p.accentSoftBg : p.surfaceHover)
                         )
-                        .foregroundStyle(Color(white: 0.80))
+                        .foregroundStyle(p.textSecondary)
                 }
                 .buttonStyle(.plain)
 
@@ -87,7 +88,7 @@ struct ImagePreviewView: View {
                     } label: {
                         Image(systemName: "minus.magnifyingglass")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(Color(white: 0.70))
+                            .foregroundStyle(p.textSecondary)
                     }
                     .buttonStyle(.plain)
 
@@ -102,7 +103,7 @@ struct ImagePreviewView: View {
                         in: 0.2...4.0
                     )
                     .frame(width: 96)
-                    .tint(Color(red: 0.478, green: 0.635, blue: 0.969))
+                    .tint(p.accent)
 
                     Button {
                         state.imageFitToWindow = false
@@ -110,38 +111,37 @@ struct ImagePreviewView: View {
                     } label: {
                         Image(systemName: "plus.magnifyingglass")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(Color(white: 0.70))
+                            .foregroundStyle(p.textSecondary)
                     }
                     .buttonStyle(.plain)
 
                     Text("\(Int(state.imageZoom * 100))%")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color(white: 0.62))
+                        .foregroundStyle(p.textMuted)
                         .frame(width: 38, alignment: .trailing)
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(Color(red: 0.098, green: 0.100, blue: 0.112))
+            .background(p.headerBg)
 
             Rectangle()
-                .fill(Color(white: 0.15))
+                .fill(p.hairline)
                 .frame(height: 1)
 
-            // Image canvas
             GeometryReader { geo in
                 ZStack {
-                    Color(red: 0.086, green: 0.088, blue: 0.098)
+                    p.previewBg
 
                     if isSVG {
-                        SVGImageWebView(url: url, zoom: state.imageFitToWindow ? 1.0 : state.imageZoom)
+                        SVGImageWebView(url: url, zoom: state.imageFitToWindow ? 1.0 : state.imageZoom, isDark: state.theme.isDark)
                     } else if let img = nsImage {
                         if state.imageFitToWindow {
                             Image(nsImage: img)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
                                 .frame(maxWidth: max(geo.size.width - 48, 100), maxHeight: max(geo.size.height - 48, 100))
-                                .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+                                .shadow(color: Color.black.opacity(state.theme.isDark ? 0.35 : 0.12), radius: 14, y: 6)
                         } else {
                             ScrollView([.horizontal, .vertical]) {
                                 Image(nsImage: img)
@@ -161,10 +161,10 @@ struct ImagePreviewView: View {
                         VStack(spacing: 10) {
                             Image(systemName: "photo.badge.exclamationmark")
                                 .font(.system(size: 32, weight: .light))
-                                .foregroundStyle(Color(white: 0.45))
+                                .foregroundStyle(p.textMuted)
                             Text("无法加载图片：\(url.lastPathComponent)")
                                 .font(.system(size: 13))
-                                .foregroundStyle(Color(white: 0.58))
+                                .foregroundStyle(p.textSecondary)
                         }
                     }
                 }
@@ -176,6 +176,7 @@ struct ImagePreviewView: View {
 private struct SVGImageWebView: NSViewRepresentable {
     let url: URL
     let zoom: Double
+    let isDark: Bool
 
     func makeNSView(context: Context) -> WKWebView {
         let webView = WKWebView(frame: .zero)
@@ -190,6 +191,7 @@ private struct SVGImageWebView: NSViewRepresentable {
 
     private func loadSVG(into webView: WKWebView) {
         let svgContent = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let bg = isDark ? "#262A32" : "#FCFCFE"
         let html = """
         <!DOCTYPE html>
         <html>
@@ -197,7 +199,7 @@ private struct SVGImageWebView: NSViewRepresentable {
           html, body {
             margin: 0; padding: 24px; min-height: 100vh;
             display: flex; align-items: center; justify-content: center;
-            background: #16161A; box-sizing: border-box;
+            background: \(bg); box-sizing: border-box;
           }
           .wrap { transform: scale(\(zoom)); transform-origin: center center; }
           svg { max-width: 90vw; max-height: 85vh; height: auto; }

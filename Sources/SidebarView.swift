@@ -3,12 +3,14 @@ import SwiftUI
 struct SidebarView: View {
     @ObservedObject var state: AppState
 
+    private var p: ThemePalette { state.theme.palette }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text(state.rootFolderURL?.lastPathComponent ?? "目录")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color(white: 0.52))
+                    .foregroundStyle(p.textMuted)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -19,7 +21,7 @@ struct SidebarView: View {
                 } label: {
                     Image(systemName: "doc.badge.plus")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(Color(white: 0.52))
+                        .foregroundStyle(p.textMuted)
                 }
                 .buttonStyle(.plain)
                 .help("在目录中新建空文件 (⇧⌘N)")
@@ -29,7 +31,7 @@ struct SidebarView: View {
                 } label: {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(Color(white: 0.52))
+                        .foregroundStyle(p.textMuted)
                 }
                 .buttonStyle(.plain)
                 .help("打开文件夹 (⇧⌘O)")
@@ -40,7 +42,7 @@ struct SidebarView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11))
-                            .foregroundStyle(Color(white: 0.52))
+                            .foregroundStyle(p.textMuted)
                     }
                     .buttonStyle(.plain)
                     .help("刷新目录")
@@ -54,18 +56,18 @@ struct SidebarView: View {
                     Spacer()
                     Image(systemName: "folder")
                         .font(.system(size: 22, weight: .light))
-                        .foregroundStyle(Color(white: 0.34))
+                        .foregroundStyle(p.textMuted.opacity(0.65))
                     Text(state.rootFolderURL == nil ? "拖入文件夹或点击打开" : "暂无可预览文件")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(Color(white: 0.46))
+                        .foregroundStyle(p.textMuted)
                     Button("打开文件夹") {
                         state.openFolderPanel()
                     }
                     .font(.system(size: 11.5, weight: .medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.08))
-                    .foregroundStyle(Color(white: 0.82))
+                    .background(p.surfaceHover)
+                    .foregroundStyle(p.textPrimary)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .buttonStyle(.plain)
                     Spacer()
@@ -84,7 +86,7 @@ struct SidebarView: View {
                 }
             }
         }
-        .background(Color(red: 0.075, green: 0.077, blue: 0.086)) // #131316
+        .background(p.sidebarBg)
     }
 }
 
@@ -92,6 +94,8 @@ private struct SidebarNodeRow: View {
     let node: FileNode
     @ObservedObject var state: AppState
     let depth: Int
+
+    private var p: ThemePalette { state.theme.palette }
 
     var isExpanded: Bool {
         !state.collapsedFolders.contains(node.url)
@@ -110,13 +114,11 @@ private struct SidebarNodeRow: View {
     }
 
     private var iconColor: Color {
-        if isSelected {
-            return Color(red: 0.478, green: 0.635, blue: 0.969)
-        }
+        if isSelected { return p.accent }
         switch node.fileKind {
-        case .markdown: return Color(white: 0.48)
-        case .image: return Color(red: 0.59, green: 0.76, blue: 0.47).opacity(0.80)
-        case .code: return Color(red: 0.88, green: 0.73, blue: 0.48).opacity(0.78)
+        case .markdown: return p.textMuted
+        case .image: return p.imageIconTint.opacity(0.85)
+        case .code: return p.codeIconTint.opacity(0.85)
         }
     }
 
@@ -135,14 +137,14 @@ private struct SidebarNodeRow: View {
                     HStack(spacing: 5) {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Color(white: 0.44))
+                            .foregroundStyle(p.textMuted)
                             .frame(width: 10)
                         Image(systemName: "folder.fill")
                             .font(.system(size: 11))
-                            .foregroundStyle(Color(red: 0.48, green: 0.64, blue: 0.97).opacity(0.76))
+                            .foregroundStyle(p.accent.opacity(0.80))
                         Text(node.name)
                             .font(.system(size: 12))
-                            .foregroundStyle(Color(white: 0.76))
+                            .foregroundStyle(p.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
@@ -171,7 +173,7 @@ private struct SidebarNodeRow: View {
                         .frame(width: 14)
                     Text(node.name)
                         .font(.system(size: 12, weight: isSelected ? .medium : .regular))
-                        .foregroundStyle(isSelected ? Color.white : Color(white: 0.72))
+                        .foregroundStyle(isSelected ? p.textPrimary : p.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
@@ -181,7 +183,7 @@ private struct SidebarNodeRow: View {
                 .padding(.vertical, 4.5)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(isSelected ? Color.white.opacity(0.085) : Color.clear)
+                        .fill(isSelected ? p.activeTabBg : Color.clear)
                 )
                 .contentShape(Rectangle())
             }

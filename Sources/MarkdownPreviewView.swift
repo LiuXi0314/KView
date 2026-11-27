@@ -5,6 +5,7 @@ import WebKit
 struct MarkdownPreviewView: NSViewRepresentable {
     let markdown: String
     let fileKind: FileKind
+    let theme: AppTheme
     let scrollFraction: Double
     let maxWidth: Double
 
@@ -23,12 +24,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.webView = webView
         context.coordinator.pendingMarkdown = markdown
         context.coordinator.pendingFileKind = fileKind
+        context.coordinator.pendingTheme = theme
         context.coordinator.pendingMaxWidth = maxWidth
         webView.loadHTMLString(Self.htmlTemplate, baseURL: nil)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.updateTheme(theme)
         context.coordinator.updateContent(markdown, kind: fileKind)
         context.coordinator.updateScroll(scrollFraction)
         context.coordinator.updateMaxWidth(maxWidth)
@@ -39,15 +42,18 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var isLoaded = false
         var pendingMarkdown: String = ""
         var pendingFileKind: FileKind = .markdown
+        var pendingTheme: AppTheme = .dark
         var pendingMaxWidth: Double = 0
         private var lastRenderedMarkdown: String = ""
         private var lastRenderedKind: FileKind?
+        private var lastAppliedTheme: AppTheme?
         private var lastScrollFraction: Double = -1
         private var lastAppliedMaxWidth: Double = -1
         private var debounceWorkItem: DispatchWorkItem?
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
+            applyThemeNow(pendingTheme)
             applyMaxWidthNow(pendingMaxWidth)
             renderNow(pendingMarkdown, kind: pendingFileKind)
         }
@@ -115,6 +121,18 @@ struct MarkdownPreviewView: NSViewRepresentable {
             lastAppliedMaxWidth = width
             webView.evaluateJavaScript("window.setPreviewWidth(\(width));", completionHandler: nil)
         }
+
+        func updateTheme(_ theme: AppTheme) {
+            pendingTheme = theme
+            guard isLoaded, theme != lastAppliedTheme else { return }
+            applyThemeNow(theme)
+        }
+
+        private func applyThemeNow(_ theme: AppTheme) {
+            guard isLoaded, let webView = webView else { return }
+            lastAppliedTheme = theme
+            webView.evaluateJavaScript("window.setTheme('\(theme.rawValue)');", completionHandler: nil)
+        }
     }
 
     private static let htmlTemplate: String = #"""
@@ -124,15 +142,63 @@ struct MarkdownPreviewView: NSViewRepresentable {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <style>
-      :root {
+      :root, html[data-theme="dark"] {
         color-scheme: dark;
-        --bg: #17171A;
-        --surface: #202127;
-        --border: #2C2E37;
-        --text: #D6D8E0;
-        --muted: #8B90A0;
-        --accent: #7AA2F7;
-        --code-bg: #111216;
+        --bg: #262A32;
+        --surface: #2E333D;
+        --border: #3B4252;
+        --subtle-border: rgba(255,255,255,0.08);
+        --text: #DCE1EC;
+        --heading: #F1F4FA;
+        --strong: #F5F7FC;
+        --muted: #939CAE;
+        --accent: #6FA6FF;
+        --quote-bg: rgba(111, 166, 255, 0.09);
+        --quote-text: #C4CCDE;
+        --inline-code-bg: rgba(255, 255, 255, 0.09);
+        --inline-code-text: #E9C182;
+        --code-bg: #1E222A;
+        --code-header: #232730;
+        --code-text: #DCE1EC;
+        --table-stripe: rgba(255, 255, 255, 0.025);
+        --uml-bg: #1F232B;
+        --tok-kw: #C678DD;
+        --tok-str: #98C379;
+        --tok-com: #7A8396;
+        --tok-num: #D19A66;
+        --tok-type: #E5C07B;
+        --tok-fn: #61AFEF;
+        --tok-prop: #56B6C2;
+        --tok-tag: #E06C75;
+      }
+      html[data-theme="light"] {
+        color-scheme: light;
+        --bg: #FCFCFE;
+        --surface: #F3F5F9;
+        --border: #DFE4EE;
+        --subtle-border: rgba(15, 23, 42, 0.08);
+        --text: #242936;
+        --heading: #111622;
+        --strong: #0F141F;
+        --muted: #6B7280;
+        --accent: #2563EB;
+        --quote-bg: rgba(37, 99, 235, 0.06);
+        --quote-text: #475569;
+        --inline-code-bg: rgba(15, 23, 42, 0.065);
+        --inline-code-text: #B45309;
+        --code-bg: #F4F6FA;
+        --code-header: #ECEFF5;
+        --code-text: #242936;
+        --table-stripe: rgba(15, 23, 42, 0.02);
+        --uml-bg: #F6F8FC;
+        --tok-kw: #9A34A8;
+        --tok-str: #1B7F37;
+        --tok-com: #8A94A6;
+        --tok-num: #B45309;
+        --tok-type: #9A6700;
+        --tok-fn: #1D63D2;
+        --tok-prop: #0E7490;
+        --tok-tag: #CF222E;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -152,28 +218,28 @@ struct MarkdownPreviewView: NSViewRepresentable {
         word-wrap: break-word;
       }
       h1, h2, h3, h4, h5, h6 {
-        color: #EEF0F6;
+        color: var(--heading);
         font-weight: 600;
         line-height: 1.35;
         margin: 1.4em 0 0.65em;
       }
       h1 { font-size: 1.85em; padding-bottom: 0.35em; border-bottom: 1px solid var(--border); margin-top: 0.2em; }
-      h2 { font-size: 1.42em; padding-bottom: 0.25em; border-bottom: 1px solid rgba(255,255,255,0.06); }
+      h2 { font-size: 1.42em; padding-bottom: 0.25em; border-bottom: 1px solid var(--subtle-border); }
       h3 { font-size: 1.18em; }
       p { margin: 0.75em 0; }
       a { color: var(--accent); text-decoration: none; }
       a:hover { text-decoration: underline; }
-      strong { color: #F2F4FA; font-weight: 600; }
-      em { color: #E2E5F0; }
+      strong { color: var(--strong); font-weight: 600; }
+      em { color: var(--text); }
       del { color: var(--muted); }
       hr { border: none; border-top: 1px solid var(--border); margin: 1.8em 0; }
       blockquote {
         margin: 1em 0;
         padding: 10px 16px;
         border-left: 3px solid var(--accent);
-        background: rgba(122, 162, 247, 0.07);
+        background: var(--quote-bg);
         border-radius: 0 8px 8px 0;
-        color: #B7BDD0;
+        color: var(--quote-text);
       }
       blockquote p { margin: 0.25em 0; }
       ul, ol { padding-left: 1.6em; margin: 0.7em 0; }
@@ -183,8 +249,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
       code {
         font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
         font-size: 0.88em;
-        background: rgba(255, 255, 255, 0.08);
-        color: #E6B87A;
+        background: var(--inline-code-bg);
+        color: var(--inline-code-text);
         padding: 2px 6px;
         border-radius: 5px;
       }
@@ -210,7 +276,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
       }
       pre code {
         background: transparent;
-        color: #D8DCE8;
+        color: var(--code-text);
         padding: 0;
         border-radius: 0;
         font-size: 13px;
@@ -226,7 +292,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         align-items: center;
         justify-content: space-between;
         padding: 8px 14px;
-        background: #1A1B21;
+        background: var(--code-header);
         border-bottom: 1px solid var(--border);
         font-family: "SF Mono", Menlo, monospace;
         font-size: 11.5px;
@@ -240,14 +306,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
         line-height: 1.65;
       }
       .code-line { display: flex; padding: 0 16px 0 0; }
-      .code-line:hover { background: rgba(255, 255, 255, 0.03); }
+      .code-line:hover { background: var(--table-stripe); }
       .line-num {
         width: 52px; min-width: 52px; padding-right: 14px;
-        text-align: right; color: #52576A; user-select: none;
+        text-align: right; color: var(--muted); opacity: 0.65; user-select: none;
       }
-      .line-code { white-space: pre; color: #D8DCE8; }
+      .line-code { white-space: pre; color: var(--code-text); }
       .uml-box {
-        background: #13141A;
+        background: var(--uml-bg);
         border: 1px solid var(--border);
         border-radius: 12px;
         padding: 18px;
@@ -269,6 +335,32 @@ struct MarkdownPreviewView: NSViewRepresentable {
         margin-bottom: 10px;
         letter-spacing: 0.04em;
       }
+      html[data-theme="light"] .uml-box svg rect[fill="#1C1F2B"],
+      html[data-theme="light"] .uml-box svg rect[fill="#1B1D26"],
+      html[data-theme="light"] .uml-box svg rect[fill="#1E212E"],
+      html[data-theme="light"] .uml-box svg polygon[fill="#1E212E"] {
+        fill: #FFFFFF;
+        stroke: #CBD5E1;
+      }
+      html[data-theme="light"] .uml-box svg path[fill="#232736"] { fill: #EEF2F8; }
+      html[data-theme="light"] .uml-box svg rect[fill="#1B1D27"],
+      html[data-theme="light"] .uml-box svg rect[fill="#1C1E28"] {
+        fill: #FFFFFF;
+        stroke: #CBD5E1;
+      }
+      html[data-theme="light"] .uml-box svg rect[stroke-dasharray="5 4"] {
+        fill: #2563EB;
+        fill-opacity: 0.045;
+        stroke: #94A3B8;
+      }
+      html[data-theme="light"] .uml-box svg text[fill="#E6E9F4"],
+      html[data-theme="light"] .uml-box svg text[fill="#EEF0F8"] { fill: #1E293B; }
+      html[data-theme="light"] .uml-box svg text[fill="#C8CDD9"],
+      html[data-theme="light"] .uml-box svg text[fill="#B7C5E8"],
+      html[data-theme="light"] .uml-box svg text[fill="#A9B1D6"],
+      html[data-theme="light"] .uml-box svg text[fill="#B6C2E8"],
+      html[data-theme="light"] .uml-box svg text[fill="#8B96B8"] { fill: #475569; }
+      html[data-theme="light"] .uml-box svg line { stroke: #CBD5E1; }
       table {
         width: 100%;
         border-collapse: collapse;
@@ -278,18 +370,18 @@ struct MarkdownPreviewView: NSViewRepresentable {
         overflow: hidden;
       }
       th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
-      th { background: var(--surface); color: #ECEFF6; font-weight: 600; }
-      tr:nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+      th { background: var(--surface); color: var(--heading); font-weight: 600; }
+      tr:nth-child(even) td { background: var(--table-stripe); }
       img { max-width: 100%; border-radius: 8px; margin: 0.6em 0; }
-      .empty-hint { color: #585D70; font-size: 13.5px; text-align: center; padding: 64px 0; }
-      .tok-kw { color: #C678DD; }
-      .tok-str { color: #98C379; }
-      .tok-com { color: #676E82; font-style: italic; }
-      .tok-num { color: #D19A66; }
-      .tok-type { color: #E5C07B; }
-      .tok-fn { color: #61AFEF; }
-      .tok-prop { color: #56B6C2; }
-      .tok-tag { color: #E06C75; }
+      .empty-hint { color: var(--muted); font-size: 13.5px; text-align: center; padding: 64px 0; }
+      .tok-kw { color: var(--tok-kw); }
+      .tok-str { color: var(--tok-str); }
+      .tok-com { color: var(--tok-com); font-style: italic; }
+      .tok-num { color: var(--tok-num); }
+      .tok-type { color: var(--tok-type); }
+      .tok-fn { color: var(--tok-fn); }
+      .tok-prop { color: var(--tok-prop); }
+      .tok-tag { color: var(--tok-tag); }
     </style>
     </head>
     <body>
@@ -1361,6 +1453,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         const el = document.getElementById("content");
         if (!el) return;
         el.style.maxWidth = (px && px > 0) ? (px + "px") : "none";
+      };
+
+      window.setTheme = function(theme) {
+        document.documentElement.setAttribute("data-theme", theme === "light" ? "light" : "dark");
       };
     </script>
     </body>

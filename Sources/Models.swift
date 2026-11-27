@@ -163,6 +163,12 @@ final class AppState: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var collapsedFolders: Set<URL> = []
     @Published var isWidthPopoverPresented: Bool = false
+    @Published var theme: AppTheme = .dark {
+        didSet {
+            UserDefaults.standard.set(theme.rawValue, forKey: "kview.theme")
+            applyAppAppearance()
+        }
+    }
     @Published var isFullPreviewWidth: Bool = true {
         didSet { UserDefaults.standard.set(isFullPreviewWidth, forKey: "kview.isFullPreviewWidth") }
     }
@@ -178,12 +184,31 @@ final class AppState: ObservableObject {
         self.activeTabID = initial.id
 
         let defaults = UserDefaults.standard
+        if let savedTheme = defaults.string(forKey: "kview.theme"), let parsed = AppTheme(rawValue: savedTheme) {
+            self.theme = parsed
+        }
         if defaults.object(forKey: "kview.isFullPreviewWidth") != nil {
             self.isFullPreviewWidth = defaults.bool(forKey: "kview.isFullPreviewWidth")
         }
         let savedWidth = defaults.double(forKey: "kview.previewMaxWidth")
         if savedWidth >= 600 && savedWidth <= 2400 {
             self.previewMaxWidth = savedWidth
+        }
+    }
+
+    func toggleTheme() {
+        theme = theme.isDark ? .light : .dark
+        showToast("已切换为\(theme.label)模式")
+    }
+
+    func applyAppAppearance() {
+        let appTheme = theme
+        DispatchQueue.main.async {
+            NSApp.appearance = appTheme.nsAppearance
+            for window in NSApp.windows {
+                window.appearance = appTheme.nsAppearance
+                window.backgroundColor = appTheme.palette.nsWindowBg
+            }
         }
     }
 

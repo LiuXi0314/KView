@@ -16,13 +16,15 @@ private struct WindowDragHandle: NSViewRepresentable {
 struct ContentView: View {
     @ObservedObject var state: AppState
 
+    private var p: ThemePalette { state.theme.palette }
+
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
                 unifiedHeaderBar
 
                 Rectangle()
-                    .fill(Color.white.opacity(0.06))
+                    .fill(p.hairline)
                     .frame(height: 1)
 
                 HSplitView {
@@ -36,48 +38,47 @@ struct ContentView: View {
                 }
 
                 Rectangle()
-                    .fill(Color.white.opacity(0.05))
+                    .fill(p.hairline)
                     .frame(height: 1)
 
                 statusBar
             }
-            .background(Color(red: 0.094, green: 0.096, blue: 0.106))
+            .background(p.editorBg)
 
             if state.isDropTargeted {
                 RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color(red: 0.478, green: 0.635, blue: 0.969), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .strokeBorder(p.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                     .background(
                         RoundedRectangle(cornerRadius: 12)
-                            .fill(Color.black.opacity(0.62))
+                            .fill(state.theme.isDark ? Color.black.opacity(0.55) : Color.white.opacity(0.82))
                     )
                     .overlay(
                         VStack(spacing: 8) {
                             Image(systemName: "arrow.down.doc")
                                 .font(.system(size: 30, weight: .light))
-                                .foregroundStyle(Color(red: 0.478, green: 0.635, blue: 0.969))
+                                .foregroundStyle(p.accent)
                             Text("松开以在新标签页打开文件或文件夹")
                                 .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(p.textPrimary)
                         }
                     )
                     .padding(14)
                     .allowsHitTesting(false)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(state.theme.colorScheme)
         .onDrop(of: [.fileURL], isTargeted: $state.isDropTargeted) { providers in
             handleDropProviders(providers)
         }
     }
 
-    // MARK: - Single Unified Minimalist Top Bar (Zed / Obsidian style)
+    // MARK: - Single Unified Minimalist Top Bar
 
     private var unifiedHeaderBar: some View {
         ZStack {
             WindowDragHandle()
 
             HStack(spacing: 6) {
-                // Exact clearance for native traffic lights inside fullSizeContentView
                 Spacer().frame(width: 72)
 
                 Button {
@@ -87,7 +88,7 @@ struct ContentView: View {
                 } label: {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 12.5))
-                        .foregroundStyle(state.isSidebarVisible ? Color(white: 0.85) : Color(white: 0.46))
+                        .foregroundStyle(state.isSidebarVisible ? p.textPrimary : p.textMuted)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
@@ -95,11 +96,10 @@ struct ContentView: View {
                 .help("显示/隐藏目录 (⌘\\)")
 
                 Rectangle()
-                    .fill(Color.white.opacity(0.08))
+                    .fill(p.hairline)
                     .frame(width: 1, height: 14)
                     .padding(.horizontal, 2)
 
-                // Inline Multi-Tab Strip
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 3) {
                         ForEach(state.tabs) { tab in
@@ -111,7 +111,7 @@ struct ContentView: View {
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color(white: 0.50))
+                                .foregroundStyle(p.textMuted)
                                 .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
@@ -123,7 +123,6 @@ struct ContentView: View {
 
                 Spacer(minLength: 8)
 
-                // Right minimalist contextual actions
                 HStack(spacing: 4) {
                     if state.currentFileKind.isMarkdown {
                         HStack(spacing: 1) {
@@ -135,11 +134,11 @@ struct ContentView: View {
                                 } label: {
                                     Image(systemName: mode.symbolName)
                                         .font(.system(size: 11.5))
-                                        .foregroundStyle(state.viewMode == mode ? Color.white : Color(white: 0.48))
+                                        .foregroundStyle(state.viewMode == mode ? p.textPrimary : p.textMuted)
                                         .frame(width: 26, height: 22)
                                         .background(
                                             RoundedRectangle(cornerRadius: 5)
-                                                .fill(state.viewMode == mode ? Color.white.opacity(0.11) : Color.clear)
+                                                .fill(state.viewMode == mode ? p.activeTabBg : Color.clear)
                                         )
                                 }
                                 .buttonStyle(.plain)
@@ -149,7 +148,7 @@ struct ContentView: View {
                         .padding(2)
                         .background(
                             RoundedRectangle(cornerRadius: 7)
-                                .fill(Color.white.opacity(0.04))
+                                .fill(p.surfaceHover)
                         )
 
                         Button {
@@ -157,7 +156,7 @@ struct ContentView: View {
                         } label: {
                             Image(systemName: "arrow.left.and.right")
                                 .font(.system(size: 11))
-                                .foregroundStyle(state.isWidthPopoverPresented ? Color(red: 0.478, green: 0.635, blue: 0.969) : Color(white: 0.56))
+                                .foregroundStyle(state.isWidthPopoverPresented ? p.accent : p.textSecondary)
                                 .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
@@ -174,7 +173,7 @@ struct ContentView: View {
                         } label: {
                             Image(systemName: "wand.and.stars")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(Color(white: 0.58))
+                                .foregroundStyle(p.textSecondary)
                                 .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
@@ -182,13 +181,27 @@ struct ContentView: View {
                         .help("格式化代码 / 文档 (⇧⌥F)")
                     }
 
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            state.toggleTheme()
+                        }
+                    } label: {
+                        Image(systemName: state.theme.toggleIcon)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(state.theme.toggleHelp)
+
                     if state.isDirty && !state.currentFileKind.isImage {
                         Button {
                             state.saveDocument()
                         } label: {
                             Image(systemName: "square.and.arrow.down")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(Color(red: 0.478, green: 0.635, blue: 0.969))
+                                .foregroundStyle(p.accent)
                                 .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
@@ -200,7 +213,7 @@ struct ContentView: View {
             .padding(.trailing, 10)
         }
         .frame(height: 38)
-        .background(Color(red: 0.086, green: 0.088, blue: 0.098)) // #161619
+        .background(p.headerBg)
     }
 
     private func tabItemView(_ tab: DocumentTab) -> some View {
@@ -212,12 +225,12 @@ struct ContentView: View {
 
             Text(tab.displayName)
                 .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
-                .foregroundStyle(isActive ? Color(white: 0.95) : Color(white: 0.56))
+                .foregroundStyle(isActive ? p.textPrimary : p.textMuted)
                 .lineLimit(1)
 
             if tab.isDirty && !tab.fileKind.isImage {
                 Circle()
-                    .fill(Color(red: 0.478, green: 0.635, blue: 0.969))
+                    .fill(p.accent)
                     .frame(width: 5, height: 5)
             }
 
@@ -226,7 +239,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(isActive ? Color(white: 0.56) : Color(white: 0.36))
+                    .foregroundStyle(isActive ? p.textSecondary : p.textMuted.opacity(0.75))
                     .frame(width: 14, height: 14)
                     .contentShape(Rectangle())
             }
@@ -238,7 +251,8 @@ struct ContentView: View {
         .frame(height: 26)
         .background(
             RoundedRectangle(cornerRadius: 6)
-                .fill(isActive ? Color.white.opacity(0.085) : Color.clear)
+                .fill(isActive ? p.activeTabBg : Color.clear)
+                .shadow(color: isActive && !state.theme.isDark ? Color.black.opacity(0.06) : Color.clear, radius: 2, y: 1)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -255,13 +269,11 @@ struct ContentView: View {
     }
 
     private func tabIconColor(for kind: FileKind, active: Bool) -> Color {
-        if active {
-            return Color(red: 0.478, green: 0.635, blue: 0.969)
-        }
+        if active { return p.accent }
         switch kind {
-        case .markdown: return Color(white: 0.46)
-        case .image: return Color(red: 0.59, green: 0.76, blue: 0.47).opacity(0.75)
-        case .code: return Color(red: 0.88, green: 0.73, blue: 0.48).opacity(0.75)
+        case .markdown: return p.textMuted
+        case .image: return p.imageIconTint.opacity(0.80)
+        case .code: return p.codeIconTint.opacity(0.80)
         }
     }
 
@@ -298,6 +310,7 @@ struct ContentView: View {
             ),
             tabID: state.activeTabID,
             fileKind: state.currentFileKind,
+            theme: state.theme,
             formatAction: state.pendingFormatAction,
             formatRequestID: state.formatRequestID,
             onScroll: { fraction in
@@ -316,11 +329,11 @@ struct ContentView: View {
             HStack {
                 Text("预览行宽")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(p.textPrimary)
                 Spacer()
                 Text(state.previewWidthLabel)
                     .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Color(red: 0.478, green: 0.635, blue: 0.969))
+                    .foregroundStyle(p.accent)
             }
 
             Toggle("充满剩余空间", isOn: Binding(
@@ -340,7 +353,7 @@ struct ContentView: View {
                     in: 600...2000,
                     step: 20
                 )
-                .tint(Color(red: 0.478, green: 0.635, blue: 0.969))
+                .tint(p.accent)
 
                 HStack {
                     Text("600px")
@@ -348,7 +361,7 @@ struct ContentView: View {
                     Text("2000px")
                 }
                 .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(Color(white: 0.48))
+                .foregroundStyle(p.textMuted)
             }
             .opacity(state.isFullPreviewWidth ? 0.45 : 1.0)
 
@@ -365,16 +378,16 @@ struct ContentView: View {
                         .padding(.vertical, 5)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(state.isFullPreviewWidth ? Color(red: 0.478, green: 0.635, blue: 0.969).opacity(0.25) : Color.white.opacity(0.07))
+                                .fill(state.isFullPreviewWidth ? p.accentSoftBg : p.surfaceHover)
                         )
-                        .foregroundStyle(state.isFullPreviewWidth ? Color(red: 0.65, green: 0.78, blue: 1.0) : Color(white: 0.80))
+                        .foregroundStyle(state.isFullPreviewWidth ? p.accent : p.textSecondary)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(14)
         .frame(width: 248)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(state.theme.colorScheme)
     }
 
     private func presetWidthButton(label: String, px: Double) -> some View {
@@ -388,9 +401,9 @@ struct ContentView: View {
                 .padding(.vertical, 5)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(active ? Color(red: 0.478, green: 0.635, blue: 0.969).opacity(0.25) : Color.white.opacity(0.07))
+                        .fill(active ? p.accentSoftBg : p.surfaceHover)
                 )
-                .foregroundStyle(active ? Color(red: 0.65, green: 0.78, blue: 1.0) : Color(white: 0.80))
+                .foregroundStyle(active ? p.accent : p.textSecondary)
         }
         .buttonStyle(.plain)
     }
@@ -399,6 +412,7 @@ struct ContentView: View {
         MarkdownPreviewView(
             markdown: state.text,
             fileKind: state.currentFileKind,
+            theme: state.theme,
             scrollFraction: state.scrollFraction,
             maxWidth: state.effectivePreviewMaxWidth
         )
@@ -408,28 +422,28 @@ struct ContentView: View {
         HStack(spacing: 12) {
             Text(state.currentFileURL?.path ?? "未保存草稿")
                 .font(.system(size: 10.5))
-                .foregroundStyle(Color(white: 0.42))
+                .foregroundStyle(p.textMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             if let toast = state.statusMessage {
                 Text("· \(toast)")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(Color(red: 0.478, green: 0.635, blue: 0.969))
+                    .foregroundStyle(p.accent)
                     .transition(.opacity)
             }
 
             Spacer()
 
             Text(state.currentFileKind.displayLabel)
-                .foregroundStyle(Color(red: 0.478, green: 0.635, blue: 0.969).opacity(0.80))
+                .foregroundStyle(p.accent.opacity(0.90))
 
             if state.currentFileKind.isMarkdown {
                 Button {
                     state.isWidthPopoverPresented.toggle()
                 } label: {
                     Text("宽 \(state.previewWidthLabel)")
-                        .foregroundStyle(Color(white: 0.54))
+                        .foregroundStyle(p.textSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("点击调整预览行宽")
@@ -441,10 +455,10 @@ struct ContentView: View {
             }
         }
         .font(.system(size: 10.5, design: .monospaced))
-        .foregroundStyle(Color(white: 0.45))
+        .foregroundStyle(p.textMuted)
         .padding(.horizontal, 12)
         .frame(height: 22)
-        .background(Color(red: 0.075, green: 0.077, blue: 0.086))
+        .background(p.statusBarBg)
     }
 
     private func handleDropProviders(_ providers: [NSItemProvider]) -> Bool {

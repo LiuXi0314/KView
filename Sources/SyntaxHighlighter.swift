@@ -2,16 +2,6 @@ import AppKit
 import Foundation
 
 enum SyntaxHighlighter {
-    private static let baseColor = NSColor(red: 0.847, green: 0.863, blue: 0.910, alpha: 1.0) // #D8DCE8
-    private static let kwColor = NSColor(red: 0.776, green: 0.471, blue: 0.867, alpha: 1.0)   // #C678DD
-    private static let strColor = NSColor(red: 0.596, green: 0.765, blue: 0.475, alpha: 1.0)  // #98C379
-    private static let comColor = NSColor(red: 0.424, green: 0.451, blue: 0.533, alpha: 1.0)  // #6C7388
-    private static let numColor = NSColor(red: 0.820, green: 0.604, blue: 0.400, alpha: 1.0)  // #D19A66
-    private static let typeColor = NSColor(red: 0.898, green: 0.753, blue: 0.482, alpha: 1.0) // #E5C07B
-    private static let fnColor = NSColor(red: 0.380, green: 0.686, blue: 0.937, alpha: 1.0)   // #61AFEF
-    private static let propColor = NSColor(red: 0.337, green: 0.714, blue: 0.761, alpha: 1.0) // #56B6C2
-    private static let tagColor = NSColor(red: 0.878, green: 0.424, blue: 0.459, alpha: 1.0)  // #E06C75
-
     static let editorFont = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
 
     static func defaultParagraphStyle() -> NSParagraphStyle {
@@ -21,23 +11,22 @@ enum SyntaxHighlighter {
         return p
     }
 
-    static func defaultTypingAttributes() -> [NSAttributedString.Key: Any] {
+    static func defaultTypingAttributes(theme: AppTheme = .dark) -> [NSAttributedString.Key: Any] {
         [
             .font: editorFont,
-            .foregroundColor: baseColor,
+            .foregroundColor: theme.palette.nsEditorText,
             .paragraphStyle: defaultParagraphStyle()
         ]
     }
 
-    static func apply(to storage: NSTextStorage, fileKind: FileKind) {
+    static func apply(to storage: NSTextStorage, fileKind: FileKind, theme: AppTheme) {
         let text = storage.string
         let fullRange = NSRange(location: 0, length: (text as NSString).length)
         guard fullRange.length > 0 else { return }
 
         storage.beginEditing()
-        storage.setAttributes(defaultTypingAttributes(), range: fullRange)
+        storage.setAttributes(defaultTypingAttributes(theme: theme), range: fullRange)
 
-        // Skip heavy regex passes on huge files (> 180K chars) to keep typing instantaneous
         guard fullRange.length <= 180_000 else {
             storage.endEditing()
             return
@@ -45,7 +34,7 @@ enum SyntaxHighlighter {
 
         switch fileKind {
         case .code(let rawLang):
-            highlightCode(storage: storage, text: text, fullRange: fullRange, language: rawLang)
+            highlightCode(storage: storage, text: text, fullRange: fullRange, language: rawLang, palette: theme.palette)
         case .markdown, .image:
             break
         }
@@ -57,7 +46,8 @@ enum SyntaxHighlighter {
         storage: NSTextStorage,
         text: String,
         fullRange: NSRange,
-        language: String
+        language: String,
+        palette: ThemePalette
     ) {
         let l = language.lowercased().trimmingCharacters(in: .whitespaces)
         if l.isEmpty || l == "text" || l == "txt" || l == "log" { return }
@@ -72,50 +62,47 @@ enum SyntaxHighlighter {
         let key = alias[l] ?? l
 
         if ["html", "xml", "svg", "vue", "svelte", "plist"].contains(key) {
-            applyRegex("</?[A-Za-z][A-Za-z0-9:-]*", color: tagColor, storage: storage, text: text, range: fullRange)
-            applyRegex("\\b[A-Za-z-:]+(?==)", color: propColor, storage: storage, text: text, range: fullRange)
-            applyRegex("\"[^\"\\n]*\"|'[^'\\n]*'", color: strColor, storage: storage, text: text, range: fullRange)
-            applyRegex("<!--[\\s\\S]*?-->", color: comColor, storage: storage, text: text, range: fullRange)
+            applyRegex("</?[A-Za-z][A-Za-z0-9:-]*", color: palette.synTag, storage: storage, text: text, range: fullRange)
+            applyRegex("\\b[A-Za-z-:]+(?==)", color: palette.synProp, storage: storage, text: text, range: fullRange)
+            applyRegex("\"[^\"\\n]*\"|'[^'\\n]*'", color: palette.synStr, storage: storage, text: text, range: fullRange)
+            applyRegex("<!--[\\s\\S]*?-->", color: palette.synCom, storage: storage, text: text, range: fullRange)
             return
         }
 
         if ["yaml", "yml", "toml", "ini", "conf", "env"].contains(key) {
-            applyRegex("(?m)^\\s*[A-Za-z0-9_.-]+(?=\\s*[:=])", color: propColor, storage: storage, text: text, range: fullRange)
-            applyRegex("\\b(true|false|null|yes|no)\\b", color: kwColor, options: [.caseInsensitive], storage: storage, text: text, range: fullRange)
-            applyRegex("\\b-?\\d+(?:\\.\\d+)?\\b", color: numColor, storage: storage, text: text, range: fullRange)
-            applyRegex("\"[^\"\\n]*\"|'[^'\\n]*'", color: strColor, storage: storage, text: text, range: fullRange)
-            applyRegex("#[^\\n]*", color: comColor, storage: storage, text: text, range: fullRange)
+            applyRegex("(?m)^\\s*[A-Za-z0-9_.-]+(?=\\s*[:=])", color: palette.synProp, storage: storage, text: text, range: fullRange)
+            applyRegex("\\b(true|false|null|yes|no)\\b", color: palette.synKw, options: [.caseInsensitive], storage: storage, text: text, range: fullRange)
+            applyRegex("\\b-?\\d+(?:\\.\\d+)?\\b", color: palette.synNum, storage: storage, text: text, range: fullRange)
+            applyRegex("\"[^\"\\n]*\"|'[^'\\n]*'", color: palette.synStr, storage: storage, text: text, range: fullRange)
+            applyRegex("#[^\\n]*", color: palette.synCom, storage: storage, text: text, range: fullRange)
             return
         }
 
         if key == "json" {
-            applyRegex("\\b(true|false|null)\\b", color: kwColor, storage: storage, text: text, range: fullRange)
-            applyRegex("\\b-?\\d+(?:\\.\\d+)?\\b", color: numColor, storage: storage, text: text, range: fullRange)
-            applyRegex("\"(?:\\\\.|[^\"\\\\\\n])*\"", color: strColor, storage: storage, text: text, range: fullRange)
-            applyRegex("\"(?:\\\\.|[^\"\\\\\\n])*\"(?=\\s*:)", color: propColor, storage: storage, text: text, range: fullRange)
+            applyRegex("\\b(true|false|null)\\b", color: palette.synKw, storage: storage, text: text, range: fullRange)
+            applyRegex("\\b-?\\d+(?:\\.\\d+)?\\b", color: palette.synNum, storage: storage, text: text, range: fullRange)
+            applyRegex("\"(?:\\\\.|[^\"\\\\\\n])*\"", color: palette.synStr, storage: storage, text: text, range: fullRange)
+            applyRegex("\"(?:\\\\.|[^\"\\\\\\n])*\"(?=\\s*:)", color: palette.synProp, storage: storage, text: text, range: fullRange)
             return
         }
 
-        // General programming languages
-        applyRegex("\\b[A-Z][A-Za-z0-9_]+\\b", color: typeColor, storage: storage, text: text, range: fullRange)
-        applyRegex("\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()", color: fnColor, storage: storage, text: text, range: fullRange)
-        applyRegex("\\b-?\\d+(?:\\.\\d+)?\\b", color: numColor, storage: storage, text: text, range: fullRange)
+        applyRegex("\\b[A-Z][A-Za-z0-9_]+\\b", color: palette.synType, storage: storage, text: text, range: fullRange)
+        applyRegex("\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()", color: palette.synFn, storage: storage, text: text, range: fullRange)
+        applyRegex("\\b-?\\d+(?:\\.\\d+)?\\b", color: palette.synNum, storage: storage, text: text, range: fullRange)
 
         if let kw = keywordPatterns[key] {
             let opts: NSRegularExpression.Options = (key == "sql") ? [.caseInsensitive] : []
-            applyRegex("\\b(\(kw))\\b", color: kwColor, options: opts, storage: storage, text: text, range: fullRange)
+            applyRegex("\\b(\(kw))\\b", color: palette.synKw, options: opts, storage: storage, text: text, range: fullRange)
         }
 
-        // Strings (override keywords/numbers inside strings)
-        applyRegex("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|`(?:\\\\.|[^`\\\\])*`", color: strColor, storage: storage, text: text, range: fullRange)
+        applyRegex("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|`(?:\\\\.|[^`\\\\])*`", color: palette.synStr, storage: storage, text: text, range: fullRange)
 
-        // Comments (highest priority)
         if ["python", "bash", "ruby"].contains(key) {
-            applyRegex("#[^\\n]*", color: comColor, storage: storage, text: text, range: fullRange)
+            applyRegex("#[^\\n]*", color: palette.synCom, storage: storage, text: text, range: fullRange)
         } else if key == "sql" {
-            applyRegex("--[^\\n]*|/\\*[\\s\\S]*?\\*/", color: comColor, storage: storage, text: text, range: fullRange)
+            applyRegex("--[^\\n]*|/\\*[\\s\\S]*?\\*/", color: palette.synCom, storage: storage, text: text, range: fullRange)
         } else {
-            applyRegex("//[^\\n]*|/\\*[\\s\\S]*?\\*/", color: comColor, storage: storage, text: text, range: fullRange)
+            applyRegex("//[^\\n]*|/\\*[\\s\\S]*?\\*/", color: palette.synCom, storage: storage, text: text, range: fullRange)
         }
     }
 

@@ -43,6 +43,7 @@ struct DarkTextEditor: NSViewRepresentable {
     @Binding var text: String
     var tabID: UUID
     var fileKind: FileKind
+    var theme: AppTheme
     var formatAction: EditorFormatAction?
     var formatRequestID: UUID
     var onScroll: (Double) -> Void
@@ -53,13 +54,14 @@ struct DarkTextEditor: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
+        let p = theme.palette
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor(red: 0.106, green: 0.108, blue: 0.118, alpha: 1.0) // #1B1B1E
+        scrollView.backgroundColor = p.nsEditorBg
 
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
@@ -84,11 +86,9 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
 
         textView.drawsBackground = true
-        textView.backgroundColor = NSColor(red: 0.106, green: 0.108, blue: 0.118, alpha: 1.0)
-        textView.insertionPointColor = NSColor(red: 0.478, green: 0.635, blue: 0.969, alpha: 1.0)
-        textView.selectedTextAttributes = [
-            .backgroundColor: NSColor(red: 0.180, green: 0.235, blue: 0.349, alpha: 1.0)
-        ]
+        textView.backgroundColor = p.nsEditorBg
+        textView.insertionPointColor = p.nsEditorCursor
+        textView.selectedTextAttributes = [.backgroundColor: p.nsEditorSelection]
 
         textView.textContainerInset = NSSize(width: 28, height: 24)
         textView.minSize = NSSize(width: 0, height: 0)
@@ -97,10 +97,10 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
 
-        textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes()
+        textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
         textView.string = text
         if let ts = textView.textStorage {
-            SyntaxHighlighter.apply(to: ts, fileKind: fileKind)
+            SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
         }
 
         scrollView.documentView = textView
@@ -109,6 +109,7 @@ struct DarkTextEditor: NSViewRepresentable {
         context.coordinator.scrollView = scrollView
         context.coordinator.lastTabID = tabID
         context.coordinator.lastFileKind = fileKind
+        context.coordinator.lastTheme = theme
 
         NotificationCenter.default.addObserver(
             context.coordinator,
@@ -126,15 +127,25 @@ struct DarkTextEditor: NSViewRepresentable {
 
         let tabChanged = context.coordinator.lastTabID != tabID
         let kindChanged = context.coordinator.lastFileKind != fileKind
+        let themeChanged = context.coordinator.lastTheme != theme
         let textChanged = textView.string != text
+
+        if themeChanged {
+            let p = theme.palette
+            scrollView.backgroundColor = p.nsEditorBg
+            textView.backgroundColor = p.nsEditorBg
+            textView.insertionPointColor = p.nsEditorCursor
+            textView.selectedTextAttributes = [.backgroundColor: p.nsEditorSelection]
+            textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
+        }
 
         if tabChanged || textChanged {
             let selected = tabChanged ? NSRange(location: 0, length: 0) : textView.selectedRange()
             context.coordinator.isProgrammaticUpdate = true
             textView.string = text
-            textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes()
+            textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
             if let ts = textView.textStorage {
-                SyntaxHighlighter.apply(to: ts, fileKind: fileKind)
+                SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
             }
             let safeLoc = min(selected.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: safeLoc, length: 0))
@@ -143,14 +154,18 @@ struct DarkTextEditor: NSViewRepresentable {
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
             context.coordinator.isProgrammaticUpdate = false
-        } else if kindChanged {
+        } else if kindChanged || themeChanged {
+            let selected = textView.selectedRange()
             if let ts = textView.textStorage {
-                SyntaxHighlighter.apply(to: ts, fileKind: fileKind)
+                SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
             }
+            let maxLoc = (textView.string as NSString).length
+            textView.setSelectedRange(NSRange(location: min(selected.location, maxLoc), length: min(selected.length, max(0, maxLoc - selected.location))))
         }
 
         context.coordinator.lastTabID = tabID
         context.coordinator.lastFileKind = fileKind
+        context.coordinator.lastTheme = theme
 
         if let action = formatAction, context.coordinator.lastFormatID != formatRequestID {
             context.coordinator.lastFormatID = formatRequestID
@@ -165,6 +180,7 @@ struct DarkTextEditor: NSViewRepresentable {
         var lastFormatID: UUID?
         var lastTabID: UUID?
         var lastFileKind: FileKind?
+        var lastTheme: AppTheme?
         var isProgrammaticUpdate = false
         private var highlightWorkItem: DispatchWorkItem?
 
@@ -186,13 +202,14 @@ struct DarkTextEditor: NSViewRepresentable {
             guard parent.fileKind.isCode else { return }
             highlightWorkItem?.cancel()
             let kind = parent.fileKind
+            let theme = parent.theme
             let item = DispatchWorkItem { [weak self] in
                 guard let textView = self?.textView, let ts = textView.textStorage else { return }
                 let selected = textView.selectedRange()
-                SyntaxHighlighter.apply(to: ts, fileKind: kind)
+                SyntaxHighlighter.apply(to: ts, fileKind: kind, theme: theme)
                 let maxLoc = (textView.string as NSString).length
                 textView.setSelectedRange(NSRange(location: min(selected.location, maxLoc), length: min(selected.length, max(0, maxLoc - selected.location))))
-                textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes()
+                textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
             }
             highlightWorkItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: item)

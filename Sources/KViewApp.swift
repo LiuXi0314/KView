@@ -5,7 +5,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var openURLHandler: (([URL]) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -83,6 +82,13 @@ struct KViewApp: App {
                 }
                 .keyboardShortcut("\\", modifiers: .command)
 
+                Button("切换深色 / 浅色外观") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        state.toggleTheme()
+                    }
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("上一个标签页") { state.selectPreviousTab() }
@@ -140,13 +146,14 @@ struct KViewApp: App {
 
     private func configureWindowAppearance() {
         DispatchQueue.main.async {
+            NSApp.appearance = state.theme.nsAppearance
             if let window = NSApp.windows.first {
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = state.theme.nsAppearance
                 window.styleMask.insert(.fullSizeContentView)
                 window.titlebarAppearsTransparent = true
                 window.titleVisibility = .hidden
                 window.isMovableByWindowBackground = false
-                window.backgroundColor = NSColor(red: 0.086, green: 0.088, blue: 0.098, alpha: 1.0)
+                window.backgroundColor = state.theme.palette.nsWindowBg
             }
         }
     }
