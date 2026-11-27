@@ -30,6 +30,16 @@ swiftc \
 
 chmod +x "$MACOS_DIR/$APP_NAME"
 
+# Build AppIcon.icns directly from vector renderer (matching Assets/AppIcon.svg)
+if [ -f "$PROJECT_DIR/Assets/render_icon.swift" ]; then
+    echo "Generating AppIcon.icns..."
+    ICON_BIN="$PROJECT_DIR/.render_icon_bin"
+    swiftc -O -sdk "$SDK_PATH" -framework AppKit -framework CoreGraphics \
+        "$PROJECT_DIR/Assets/render_icon.swift" -o "$ICON_BIN"
+    "$ICON_BIN" "$PROJECT_DIR/Assets/AppIcon.png" "$RESOURCES_DIR/AppIcon.icns"
+    rm -f "$ICON_BIN"
+fi
+
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,6 +49,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <string>zh_CN</string>
     <key>CFBundleExecutable</key>
     <string>KView</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.kzy.kview</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -86,4 +98,4 @@ if command -v codesign >/dev/null 2>&1; then
 fi
 
 echo "Built successfully: $APP_BUNDLE"
-ls -lh "$MACOS_DIR/$APP_NAME"
+ls -lh "$MACOS_DIR/$APP_NAME" "$RESOURCES_DIR/AppIcon.icns"

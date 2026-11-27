@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#31394A"/>
+      <stop offset="52%" stop-color="#242A36"/>
+      <stop offset="100%" stop-color="#1A1F29"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="30%" cy="18%" r="65%">
+      <stop offset="0%" stop-color="#6FA6FF" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#6FA6FF" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#6FA6FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.30"/>
+    </linearGradient>
+    <linearGradient id="stemGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F7F9FF"/>
+      <stop offset="100%" stop-color="#CBD5EA"/>
+    </linearGradient>
+    <linearGradient id="wingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#88C0FF"/>
+      <stop offset="52%" stop-color="#639BFF"/>
+      <stop offset="100%" stop-color="#8B7BFF"/>
+    </linearGradient>
+    <linearGradient id="paneGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.055"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.015"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS Squircle Base (with standard 100px safe inset so Dock sizing matches native macOS apps) -->
+  <rect x="88" y="88" width="848" height="848" rx="190" fill="url(#bgGrad)"/>
+  <rect x="88" y="88" width="848" height="848" rx="190" fill="url(#topGlow)"/>
+
+  <!-- Subtle Split-Preview Right Pane Accent -->
+  <path d="M 512 88 H 746 C 851 88 936 173 936 278 V 746 C 936 851 851 936 746 936 H 512 Z" fill="url(#paneGrad)"/>
+  <line x1="512" y1="156" x2="512" y2="868" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="2"/>
+
+  <!-- Subtle Inner Rim Highlight -->
+  <rect x="90" y="90" width="844" height="844" rx="188" fill="none" stroke="url(#rimGrad)" stroke-width="4"/>
+
+  <!-- Geometric Monogram K: Left Vertical Stem -->
+  <rect x="296" y="274" width="94" height="476" rx="47" fill="url(#stemGrad)"/>
+
+  <!-- Geometric Monogram K: Right Precision Chevron Arms (also echoes a code/preview lens) -->
+  <path d="M 656 290 C 674 271 704 271 723 289 C 742 308 742 338 724 357 L 560 512 L 724 667 C 742 686 742 716 723 735 C 704 753 674 753 656 734 L 463 548 C 443 528 443 496 463 476 Z" fill="url(#wingGrad)"/>
+
+  <!-- Subtle Luminous Focal Dot at Vertex -->
+  <circle cx="512" cy="512" r="14" fill="#EAF2FF" fill-opacity="0.35"/>
+</svg>
