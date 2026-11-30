@@ -121,6 +121,45 @@ struct ContentView: View {
                     .padding(.vertical, 6)
                 }
 
+                Menu {
+                    Section("已打开的标签页 (\(state.tabs.count))") {
+                        ForEach(state.tabs) { tab in
+                            Button {
+                                state.selectTab(tab.id)
+                            } label: {
+                                if tab.id == state.activeTabID {
+                                    Label(tab.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(tab.displayName)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button("新建空标签页") { state.newDocument() }
+                    Button("关闭当前标签页") { state.closeActiveTab() }
+                    Button("关闭左侧标签页") { state.closeTabsToLeft(of: state.activeTabID) }
+                        .disabled(!state.canCloseLeft(of: state.activeTabID))
+                    Button("关闭右侧标签页") { state.closeTabsToRight(of: state.activeTabID) }
+                        .disabled(!state.canCloseRight(of: state.activeTabID))
+                    Button("关闭其他标签页") { state.closeOtherTabs(keeping: state.activeTabID) }
+                        .disabled(state.tabs.count <= 1)
+                    Divider()
+                    Button("关闭全部标签页") { state.closeAllTabs() }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .frame(width: 22, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 22)
+                .help("标签页列表与批量关闭")
+
                 Spacer(minLength: 8)
 
                 HStack(spacing: 4) {
@@ -259,6 +298,22 @@ struct ContentView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             state.selectTab(tab.id)
+        }
+        .contextMenu {
+            Button("关闭标签页") { state.closeTab(tab.id) }
+            Button("关闭其他标签页") { state.closeOtherTabs(keeping: tab.id) }
+                .disabled(state.tabs.count <= 1)
+            Button("关闭左侧标签页") { state.closeTabsToLeft(of: tab.id) }
+                .disabled(!state.canCloseLeft(of: tab.id))
+            Button("关闭右侧标签页") { state.closeTabsToRight(of: tab.id) }
+                .disabled(!state.canCloseRight(of: tab.id))
+            Divider()
+            Button("关闭全部标签页") { state.closeAllTabs() }
+            if let url = tab.fileURL {
+                Divider()
+                Button("在访达中显示") { state.revealInFinder(url) }
+                Button("复制文件路径") { state.copyFilePath(url) }
+            }
         }
     }
 

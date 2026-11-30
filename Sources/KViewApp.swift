@@ -90,6 +90,18 @@ struct KViewApp: App {
 
                 Button("关闭当前标签页") { state.closeActiveTab() }
                     .keyboardShortcut("w", modifiers: .command)
+
+                Button("关闭其他标签页") { state.closeOtherTabs(keeping: state.activeTabID) }
+                    .disabled(state.tabs.count <= 1)
+
+                Button("关闭左侧标签页") { state.closeTabsToLeft(of: state.activeTabID) }
+                    .disabled(!state.canCloseLeft(of: state.activeTabID))
+
+                Button("关闭右侧标签页") { state.closeTabsToRight(of: state.activeTabID) }
+                    .disabled(!state.canCloseRight(of: state.activeTabID))
+
+                Button("关闭全部标签页") { state.closeAllTabs() }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
             }
 
             CommandMenu("视图") {

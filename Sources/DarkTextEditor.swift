@@ -68,7 +68,6 @@ final class LineNumberRulerView: NSRulerView {
             return line
         }()
 
-        // Empty document: still draw line "1" cleanly
         if text.length == 0 {
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: activeColor]
             let label = "1" as NSString
@@ -81,7 +80,6 @@ final class LineNumberRulerView: NSRulerView {
         let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
         let visibleCharRange = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)
 
-        // Count line number at start of visible range
         var lineNumber = 1
         var scanIdx = 0
         while scanIdx < visibleCharRange.location && scanIdx < text.length {
@@ -91,15 +89,6 @@ final class LineNumberRulerView: NSRulerView {
                 scanIdx = NSMaxRange(lineRange)
             } else {
                 break
-            }
-        }
-
-        // Dynamic ruler width for large files (1000+ lines)
-        let totalDigits = max(3, String(lineNumber + 50).count)
-        let desiredThickness = CGFloat(totalDigits) * 8.5 + 18
-        if abs(desiredThickness - ruleThickness) > 4 {
-            DispatchQueue.main.async { [weak self] in
-                self?.ruleThickness = desiredThickness
             }
         }
 
@@ -126,7 +115,6 @@ final class LineNumberRulerView: NSRulerView {
             index = nextIdx
         }
 
-        // Draw trailing empty line number if document ends with a newline
         if text.length > 0 {
             let lastChar = text.character(at: text.length - 1)
             if lastChar == 10 || lastChar == 13 {
@@ -148,26 +136,11 @@ final class LineNumberRulerView: NSRulerView {
 }
 
 final class EditorScrollView: NSScrollView {
-    override func layout() {
-        super.layout()
-        if let textView = documentView as? NSTextView {
-            let targetSize = contentSize
-            if targetSize.width > 0 && targetSize.height > 0 {
-                textView.minSize = targetSize
-                if textView.frame.height < targetSize.height || textView.frame.width < targetSize.width {
-                    var f = textView.frame
-                    f.size.width = max(f.size.width, targetSize.width)
-                    f.size.height = max(f.size.height, targetSize.height)
-                    textView.frame = f
-                }
-            }
-        }
-        verticalRulerView?.needsDisplay = true
-    }
-
     override func mouseDown(with event: NSEvent) {
         if let textView = documentView as? NSTextView {
             window?.makeFirstResponder(textView)
+            let endLoc = (textView.string as NSString).length
+            textView.setSelectedRange(NSRange(location: endLoc, length: 0))
         }
         super.mouseDown(with: event)
     }
@@ -265,15 +238,8 @@ struct DarkTextEditor: NSViewRepresentable {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = p.nsEditorBg
 
-        let textStorage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
-        textStorage.addLayoutManager(layoutManager)
-
-        let textContainer = NSTextContainer(containerSize: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
-        textContainer.widthTracksTextView = true
-        layoutManager.addTextContainer(textContainer)
-
-        let textView = DroppableTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 600), textContainer: textContainer)
+        // Use NSTextView(frame:) so AppKit owns and retains NSTextStorage/NSLayoutManager/NSTextContainer safely under -O
+        let textView = DroppableTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 600))
         textView.delegate = context.coordinator
         textView.onFileDrop = onFileDrop
         textView.onFormat = onFormat
@@ -298,11 +264,13 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.selectedTextAttributes = [.backgroundColor: p.nsEditorSelection]
 
         textView.textContainerInset = NSSize(width: 18, height: 20)
-        textView.minSize = NSSize(width: 300, height: 300)
+        textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width, .height]
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
 
         textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
         textView.string = text
@@ -377,6 +345,7 @@ struct DarkTextEditor: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             scrollView.contentView.scroll(to: .zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
+            context.coordinator.updateRulerThickness()
             context.coordinator.rulerView?.needsDisplay = true
             context.coordinator.isProgrammaticUpdate = false
             if text.isEmpty {
@@ -400,6 +369,7 @@ struct DarkTextEditor: NSViewRepresentable {
             }
             let safeLoc = min(selected.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: safeLoc, length: 0))
+            context.coordinator.updateRulerThickness()
             context.coordinator.rulerView?.needsDisplay = true
             context.coordinator.isProgrammaticUpdate = false
         } else if kindChanged || themeChanged {
@@ -447,9 +417,20 @@ struct DarkTextEditor: NSViewRepresentable {
             highlightWorkItem = nil
         }
 
+        func updateRulerThickness() {
+            guard let textView = textView, let ruler = rulerView else { return }
+            let lines = max(1, textView.string.components(separatedBy: .newlines).count)
+            let digits = max(3, String(lines).count)
+            let desired = CGFloat(digits) * 8.5 + 18
+            if abs(ruler.ruleThickness - desired) > 2 {
+                ruler.ruleThickness = desired
+            }
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isProgrammaticUpdate, let textView = textView else { return }
             parent.text = textView.string
+            updateRulerThickness()
             rulerView?.needsDisplay = true
             scheduleHighlight()
         }
@@ -524,6 +505,7 @@ struct DarkTextEditor: NSViewRepresentable {
                 textView.didChangeText()
                 textView.setSelectedRange(NSRange(location: range.location + cursorOffset, length: 0))
                 parent.text = textView.string
+                updateRulerThickness()
                 rulerView?.needsDisplay = true
             }
         }

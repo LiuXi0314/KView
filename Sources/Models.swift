@@ -333,6 +333,75 @@ final class AppState: ObservableObject {
         closeTab(activeTabID)
     }
 
+    func canCloseLeft(of id: UUID) -> Bool {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        return idx > 0
+    }
+
+    func canCloseRight(of id: UUID) -> Bool {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        return idx < tabs.count - 1
+    }
+
+    func closeTabsToLeft(of id: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }), idx > 0 else { return }
+        let targets = Array(tabs[0..<idx])
+        closeMultipleTabs(targets, fallbackActiveID: id)
+    }
+
+    func closeTabsToRight(of id: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }), idx < tabs.count - 1 else { return }
+        let targets = Array(tabs[(idx + 1)...])
+        closeMultipleTabs(targets, fallbackActiveID: id)
+    }
+
+    func closeOtherTabs(keeping id: UUID) {
+        let targets = tabs.filter { $0.id != id }
+        guard !targets.isEmpty else { return }
+        closeMultipleTabs(targets, fallbackActiveID: id)
+    }
+
+    func closeAllTabs() {
+        closeMultipleTabs(tabs, fallbackActiveID: nil)
+    }
+
+    private func closeMultipleTabs(_ targets: [DocumentTab], fallbackActiveID: UUID?) {
+        var idsToRemove = Set<UUID>()
+        for tab in targets {
+            if !confirmDiscardIfNeeded(for: tab) {
+                return
+            }
+            idsToRemove.insert(tab.id)
+        }
+        tabs.removeAll { idsToRemove.contains($0.id) }
+        if tabs.isEmpty {
+            let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
+            tabs = [empty]
+            activeTabID = empty.id
+            if viewMode == .previewOnly { viewMode = .split }
+            showToast("已关闭全部标签页")
+            return
+        }
+        if !tabs.contains(where: { $0.id == activeTabID }) {
+            if let preferred = fallbackActiveID, tabs.contains(where: { $0.id == preferred }) {
+                activeTabID = preferred
+            } else {
+                activeTabID = tabs.last!.id
+            }
+        }
+        showToast("已关闭 \(idsToRemove.count) 个标签页")
+    }
+
+    func revealInFinder(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func copyFilePath(_ url: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.path, forType: .string)
+        showToast("已复制路径")
+    }
+
     func confirmCloseAllDirtyTabs() -> Bool {
         let dirtyTabs = tabs.filter { $0.isDirty && !$0.fileKind.isImage }
         for tab in dirtyTabs {
