@@ -6,6 +6,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
     let markdown: String
     let fileKind: FileKind
     let theme: AppTheme
+    let documentBaseURL: URL?
     let scrollFraction: Double
     let maxWidth: Double
 
@@ -16,6 +17,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -26,11 +28,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.pendingFileKind = fileKind
         context.coordinator.pendingTheme = theme
         context.coordinator.pendingMaxWidth = maxWidth
-        webView.loadHTMLString(Self.htmlTemplate, baseURL: nil)
+        context.coordinator.currentBaseURL = documentBaseURL
+        webView.loadHTMLString(Self.htmlTemplate, baseURL: documentBaseURL)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.htmlTemplate)
         context.coordinator.updateTheme(theme)
         context.coordinator.updateContent(markdown, kind: fileKind)
         context.coordinator.updateScroll(scrollFraction)
@@ -40,6 +44,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         weak var webView: WKWebView?
         var isLoaded = false
+        var currentBaseURL: URL?
         var pendingMarkdown: String = ""
         var pendingFileKind: FileKind = .markdown
         var pendingTheme: AppTheme = .dark
@@ -50,6 +55,16 @@ struct MarkdownPreviewView: NSViewRepresentable {
         private var lastScrollFraction: Double = -1
         private var lastAppliedMaxWidth: Double = -1
         private var debounceWorkItem: DispatchWorkItem?
+
+        func updateBaseURLIfNeeded(_ newBaseURL: URL?, template: String) {
+            guard newBaseURL != currentBaseURL, let webView = webView else { return }
+            currentBaseURL = newBaseURL
+            isLoaded = false
+            lastRenderedMarkdown = ""
+            lastAppliedTheme = nil
+            lastAppliedMaxWidth = -1
+            webView.loadHTMLString(template, baseURL: newBaseURL)
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
@@ -382,6 +397,110 @@ struct MarkdownPreviewView: NSViewRepresentable {
       .tok-fn { color: var(--tok-fn); }
       .tok-prop { color: var(--tok-prop); }
       .tok-tag { color: var(--tok-tag); }
+      /* Interactive JSON & XML Tree Viewer */
+      .tree-shell {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+        font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+        font-size: 13px;
+      }
+      .tree-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        background: var(--code-header);
+        border-bottom: 1px solid var(--border);
+        flex-wrap: wrap;
+      }
+      .tree-title {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--accent);
+        margin-right: 4px;
+      }
+      .tree-btn {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 3px 9px;
+        font-size: 11.5px;
+        cursor: pointer;
+        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      .tree-btn:hover { border-color: var(--accent); color: var(--accent); }
+      .tree-search {
+        margin-left: auto;
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 3px 9px;
+        font-size: 11.5px;
+        width: 180px;
+        outline: none;
+      }
+      .tree-search:focus { border-color: var(--accent); }
+      .tree-body {
+        padding: 12px 14px 18px;
+        overflow-x: auto;
+        line-height: 1.72;
+      }
+      .tree-node { position: relative; }
+      .tree-children {
+        margin-left: 18px;
+        padding-left: 12px;
+        border-left: 1px dashed var(--border);
+      }
+      .tree-node.collapsed > .tree-children { display: none; }
+      .tree-node.collapsed > .tree-row .tree-ellipsis { display: inline; }
+      .tree-node:not(.collapsed) > .tree-row .tree-ellipsis { display: none; }
+      .tree-row {
+        display: flex;
+        align-items: baseline;
+        gap: 4px;
+        padding: 1px 4px;
+        border-radius: 5px;
+        white-space: nowrap;
+      }
+      .tree-row:hover { background: var(--table-stripe); }
+      .tree-row.match-hit { background: rgba(111, 166, 255, 0.16); }
+      .tree-toggle {
+        display: inline-block;
+        width: 15px;
+        color: var(--muted);
+        cursor: pointer;
+        user-select: none;
+        text-align: center;
+        transition: transform 0.12s ease;
+      }
+      .tree-node.collapsed > .tree-row .tree-toggle { transform: rotate(-90deg); }
+      .tree-leaf-spacer { display: inline-block; width: 15px; }
+      .tree-count {
+        color: var(--muted);
+        font-size: 11px;
+        margin: 0 4px;
+      }
+      .tree-path-btn {
+        opacity: 0;
+        margin-left: 8px;
+        font-size: 10.5px;
+        color: var(--muted);
+        cursor: pointer;
+        user-select: none;
+      }
+      .tree-row:hover .tree-path-btn { opacity: 0.85; }
+      .tree-path-btn:hover { color: var(--accent); opacity: 1; }
+      .tree-error {
+        padding: 12px 14px;
+        background: rgba(224, 108, 117, 0.12);
+        border-bottom: 1px solid rgba(224, 108, 117, 0.35);
+        color: #E06C75;
+        font-size: 12px;
+      }
     </style>
     </head>
     <body>
@@ -1406,26 +1525,196 @@ struct MarkdownPreviewView: NSViewRepresentable {
         return html.join("\n");
       }
 
-      function renderCodeFile(rawCode, lang) {
-        if (!rawCode) {
-          return `<div class="empty-hint">空白代码文件</div>`;
+      function renderJSONValueHTML(val) {
+        if (val === null) return `<span class="tok-kw">null</span>`;
+        if (typeof val === "boolean") return `<span class="tok-kw">${val}</span>`;
+        if (typeof val === "number") return `<span class="tok-num">${val}</span>`;
+        if (typeof val === "string") return `<span class="tok-str">"${escapeHtml(val)}"</span>`;
+        return escapeHtml(String(val));
+      }
+
+      function buildJSONNodeHTML(key, val, path, depth) {
+        const keyHtml = key !== null ? `<span class="tok-prop">"${escapeHtml(String(key))}"</span><span style="color:var(--muted)">: </span>` : "";
+        const copyAttr = `onclick="window.copyTreePath('${escapeHtml(path).replace(/'/g, "\\'")}', this)"`;
+        const copyBtn = `<span class="tree-path-btn" ${copyAttr}>复制路径</span>`;
+
+        if (val !== null && typeof val === "object") {
+          const isArr = Array.isArray(val);
+          const entries = isArr ? val.map((v, idx) => [idx, v]) : Object.entries(val);
+          const open = isArr ? "[" : "{";
+          const close = isArr ? "]" : "}";
+          const countLabel = isArr ? `${entries.length} 项` : `${entries.length} 个键`;
+          if (entries.length === 0) {
+            return `<div class="tree-node"><div class="tree-row" data-search="${escapeHtml(String(key ?? ""))}"><span class="tree-leaf-spacer"></span>${keyHtml}<span>${open}${close}</span>${copyBtn}</div></div>`;
+          }
+          const collapsedClass = depth >= 3 ? " collapsed" : "";
+          const childrenHtml = entries.map(([k, v]) => {
+            const childPath = isArr ? `${path}[${k}]` : (path === "$" ? `$.${k}` : `${path}.${k}`);
+            return buildJSONNodeHTML(isArr ? null : k, v, childPath, depth + 1);
+          }).join("");
+          return `
+            <div class="tree-node${collapsedClass}">
+              <div class="tree-row" data-search="${escapeHtml(String(key ?? ""))}">
+                <span class="tree-toggle" onclick="window.toggleTreeNode(this)">▾</span>
+                ${keyHtml}<span>${open}</span>
+                <span class="tree-ellipsis"><span class="tree-count">… ${countLabel}</span><span>${close}</span></span>
+                <span class="tree-count">${countLabel}</span>
+                ${copyBtn}
+              </div>
+              <div class="tree-children">${childrenHtml}<div class="tree-row"><span class="tree-leaf-spacer"></span><span>${close}</span></div></div>
+            </div>`;
         }
+        const searchVal = `${key ?? ""} ${val ?? "null"}`;
+        return `<div class="tree-node"><div class="tree-row" data-search="${escapeHtml(searchVal)}"><span class="tree-leaf-spacer"></span>${keyHtml}${renderJSONValueHTML(val)}${copyBtn}</div></div>`;
+      }
+
+      function renderJSONTree(rawCode) {
+        if (!rawCode.trim()) return `<div class="empty-hint">空白 JSON 文件</div>`;
+        try {
+          const parsed = JSON.parse(rawCode);
+          const body = buildJSONNodeHTML(null, parsed, "$", 0);
+          return `
+            <div class="tree-shell">
+              <div class="tree-toolbar">
+                <span class="tree-title">JSON 节点树</span>
+                <button class="tree-btn" onclick="window.setAllTreeNodes(false)">全部展开</button>
+                <button class="tree-btn" onclick="window.setAllTreeNodes(true)">全部收起</button>
+                <input class="tree-search" type="text" placeholder="搜索键名或值..." oninput="window.filterTreeNodes(this.value)" />
+              </div>
+              <div class="tree-body">${body}</div>
+            </div>`;
+        } catch (err) {
+          return `
+            <div class="tree-shell">
+              <div class="tree-error">JSON 语法暂不完整：${escapeHtml(err.message)}</div>
+              <div class="code-file-body">${renderCodeLines(rawCode, "json")}</div>
+            </div>`;
+        }
+      }
+
+      function buildXMLNodeHTML(node, path, depth) {
+        if (node.nodeType === 8) {
+          return `<div class="tree-node"><div class="tree-row"><span class="tree-leaf-spacer"></span><span class="tok-com">&lt;!--${escapeHtml(node.nodeValue || "")}--&gt;</span></div></div>`;
+        }
+        if (node.nodeType === 3) {
+          const txt = (node.nodeValue || "").trim();
+          if (!txt) return "";
+          return `<div class="tree-node"><div class="tree-row" data-search="${escapeHtml(txt)}"><span class="tree-leaf-spacer"></span><span class="tok-str">${escapeHtml(txt)}</span></div></div>`;
+        }
+        if (node.nodeType !== 1) return "";
+
+        const tag = node.tagName;
+        const attrs = Array.from(node.attributes || []).map(a =>
+          ` <span class="tok-prop">${escapeHtml(a.name)}</span>=<span class="tok-str">"${escapeHtml(a.value)}"</span>`
+        ).join("");
+        const attrSearch = Array.from(node.attributes || []).map(a => `${a.name}=${a.value}`).join(" ");
+        const curPath = `${path}/${tag}`;
+        const copyBtn = `<span class="tree-path-btn" onclick="window.copyTreePath('${escapeHtml(curPath).replace(/'/g, "\\'")}', this)">复制路径</span>`;
+
+        const meaningfulChildren = Array.from(node.childNodes).filter(c =>
+          c.nodeType === 1 || c.nodeType === 8 || (c.nodeType === 3 && (c.nodeValue || "").trim().length > 0)
+        );
+
+        if (meaningfulChildren.length === 0) {
+          return `<div class="tree-node"><div class="tree-row" data-search="${escapeHtml(tag + " " + attrSearch)}"><span class="tree-leaf-spacer"></span><span>&lt;</span><span class="tok-tag">${escapeHtml(tag)}</span>${attrs}<span> /&gt;</span>${copyBtn}</div></div>`;
+        }
+        if (meaningfulChildren.length === 1 && meaningfulChildren[0].nodeType === 3) {
+          const txt = (meaningfulChildren[0].nodeValue || "").trim();
+          return `<div class="tree-node"><div class="tree-row" data-search="${escapeHtml(tag + " " + attrSearch + " " + txt)}"><span class="tree-leaf-spacer"></span><span>&lt;</span><span class="tok-tag">${escapeHtml(tag)}</span>${attrs}<span>&gt;</span><span class="tok-str">${escapeHtml(txt)}</span><span>&lt;/</span><span class="tok-tag">${escapeHtml(tag)}</span><span>&gt;</span>${copyBtn}</div></div>`;
+        }
+
+        const collapsedClass = depth >= 3 ? " collapsed" : "";
+        const childrenHtml = meaningfulChildren.map(c => buildXMLNodeHTML(c, curPath, depth + 1)).join("");
+        const countLabel = `${meaningfulChildren.length} 子节点`;
+        return `
+          <div class="tree-node${collapsedClass}">
+            <div class="tree-row" data-search="${escapeHtml(tag + " " + attrSearch)}">
+              <span class="tree-toggle" onclick="window.toggleTreeNode(this)">▾</span>
+              <span>&lt;</span><span class="tok-tag">${escapeHtml(tag)}</span>${attrs}<span>&gt;</span>
+              <span class="tree-ellipsis"><span class="tree-count">… ${countLabel}</span><span>&lt;/</span><span class="tok-tag">${escapeHtml(tag)}</span><span>&gt;</span></span>
+              <span class="tree-count">${countLabel}</span>
+              ${copyBtn}
+            </div>
+            <div class="tree-children">${childrenHtml}<div class="tree-row"><span class="tree-leaf-spacer"></span><span>&lt;/</span><span class="tok-tag">${escapeHtml(tag)}</span><span>&gt;</span></div></div>
+          </div>`;
+      }
+
+      function renderXMLTree(rawCode, lang) {
+        if (!rawCode.trim()) return `<div class="empty-hint">空白 ${escapeHtml(lang.toUpperCase())} 文件</div>`;
+        try {
+          const parser = new DOMParser();
+          const doc = parser.parseFromString(rawCode, "application/xml");
+          const errNode = doc.querySelector("parsererror");
+          if (errNode) {
+            return `
+              <div class="tree-shell">
+                <div class="tree-error">XML 语法暂不完整：${escapeHtml(errNode.textContent || "解析错误")}</div>
+                <div class="code-file-body">${renderCodeLines(rawCode, lang)}</div>
+              </div>`;
+          }
+          const body = buildXMLNodeHTML(doc.documentElement, "", 0);
+          return `
+            <div class="tree-shell">
+              <div class="tree-toolbar">
+                <span class="tree-title">${escapeHtml(lang.toUpperCase())} 节点树</span>
+                <button class="tree-btn" onclick="window.setAllTreeNodes(false)">全部展开</button>
+                <button class="tree-btn" onclick="window.setAllTreeNodes(true)">全部收起</button>
+                <input class="tree-search" type="text" placeholder="搜索标签、属性或值..." oninput="window.filterTreeNodes(this.value)" />
+              </div>
+              <div class="tree-body">${body}</div>
+            </div>`;
+        } catch (err) {
+          return `<div class="tree-shell"><div class="tree-error">XML 解析失败：${escapeHtml(err.message)}</div></div>`;
+        }
+      }
+
+      function renderCodeLines(rawCode, lang) {
         const highlighted = highlightCode(rawCode, lang);
         const lines = highlighted.replace(/\r\n/g, "\n").split("\n");
-        const rows = lines.map((lineHtml, idx) =>
+        return lines.map((lineHtml, idx) =>
           `<div class="code-line"><span class="line-num">${idx + 1}</span><span class="line-code">${lineHtml || " "}</span></div>`
         ).join("");
-        const label = (lang || "text").toUpperCase();
-        return `
-          <div class="code-file-view">
-            <div class="code-file-header">
-              <span>${escapeHtml(label)}</span>
-              <span>${lines.length} 行</span>
-            </div>
-            <div class="code-file-body">${rows}</div>
-          </div>
-        `;
       }
+
+      window.toggleTreeNode = function(el) {
+        const node = el.closest(".tree-node");
+        if (node) node.classList.toggle("collapsed");
+      };
+
+      window.setAllTreeNodes = function(collapse) {
+        document.querySelectorAll(".tree-node").forEach(n => {
+          if (!n.querySelector(".tree-children")) return;
+          if (collapse) n.classList.add("collapsed");
+          else n.classList.remove("collapsed");
+        });
+      };
+
+      window.filterTreeNodes = function(query) {
+        const q = (query || "").trim().toLowerCase();
+        const rows = document.querySelectorAll(".tree-row[data-search]");
+        rows.forEach(r => r.classList.remove("match-hit"));
+        if (!q) return;
+        rows.forEach(r => {
+          const hay = (r.getAttribute("data-search") || "").toLowerCase();
+          if (hay.includes(q)) {
+            r.classList.add("match-hit");
+            let p = r.parentElement;
+            while (p) {
+              if (p.classList && p.classList.contains("tree-node")) p.classList.remove("collapsed");
+              p = p.parentElement;
+            }
+          }
+        });
+      };
+
+      window.copyTreePath = function(path, btn) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(path).catch(() => {});
+        }
+        const old = btn.textContent;
+        btn.textContent = "已复制";
+        setTimeout(() => { btn.textContent = old; }, 1100);
+      };
 
       window.updateContent = function(base64, mode, lang) {
         try {
@@ -1434,8 +1723,15 @@ struct MarkdownPreviewView: NSViewRepresentable {
           for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
           const text = new TextDecoder("utf-8").decode(bytes);
           const container = document.getElementById("content");
+          const lowerLang = (lang || "").toLowerCase();
           if (mode === "code") {
-            container.innerHTML = renderCodeFile(text, lang);
+            if (lowerLang === "json") {
+              container.innerHTML = renderJSONTree(text);
+            } else if (lowerLang === "xml" || lowerLang === "plist") {
+              container.innerHTML = renderXMLTree(text, lowerLang);
+            } else {
+              container.innerHTML = `<div class="code-file-view"><div class="code-file-body">${renderCodeLines(text, lowerLang)}</div></div>`;
+            }
           } else {
             container.innerHTML = renderMarkdown(text);
           }

@@ -124,7 +124,7 @@ struct ContentView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 4) {
-                    if state.currentFileKind.isMarkdown {
+                    if state.currentFileKind.supportsSplitPreview {
                         HStack(spacing: 1) {
                             ForEach(ViewMode.allCases) { mode in
                                 Button {
@@ -142,7 +142,7 @@ struct ContentView: View {
                                         )
                                 }
                                 .buttonStyle(.plain)
-                                .help(mode.rawValue)
+                                .help(state.currentFileKind.isStructuredTree && mode == .previewOnly ? "节点树" : mode.rawValue)
                             }
                         }
                         .padding(2)
@@ -151,19 +151,21 @@ struct ContentView: View {
                                 .fill(p.surfaceHover)
                         )
 
-                        Button {
-                            state.isWidthPopoverPresented.toggle()
-                        } label: {
-                            Image(systemName: "arrow.left.and.right")
-                                .font(.system(size: 11))
-                                .foregroundStyle(state.isWidthPopoverPresented ? p.accent : p.textSecondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("调整预览行宽 (⌘[ / ⌘] / ⌘0)")
-                        .popover(isPresented: $state.isWidthPopoverPresented, arrowEdge: .bottom) {
-                            widthControlPopover
+                        if state.currentFileKind.isMarkdown {
+                            Button {
+                                state.isWidthPopoverPresented.toggle()
+                            } label: {
+                                Image(systemName: "arrow.left.and.right")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(state.isWidthPopoverPresented ? p.accent : p.textSecondary)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("调整预览行宽 (⌘[ / ⌘] / ⌘0)")
+                            .popover(isPresented: $state.isWidthPopoverPresented, arrowEdge: .bottom) {
+                                widthControlPopover
+                            }
                         }
                     }
 
@@ -283,7 +285,7 @@ struct ContentView: View {
     private var workspaceArea: some View {
         if state.currentFileKind.isImage, let url = state.currentFileURL {
             ImagePreviewView(url: url, state: state)
-        } else if state.currentFileKind.isCode {
+        } else if state.currentFileKind.isCode && !state.currentFileKind.isStructuredTree {
             editorPane
         } else {
             switch state.viewMode {
@@ -413,6 +415,7 @@ struct ContentView: View {
             markdown: state.text,
             fileKind: state.currentFileKind,
             theme: state.theme,
+            documentBaseURL: state.currentFileURL?.deletingLastPathComponent(),
             scrollFraction: state.scrollFraction,
             maxWidth: state.effectivePreviewMaxWidth
         )

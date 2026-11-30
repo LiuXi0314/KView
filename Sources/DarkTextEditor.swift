@@ -1,6 +1,31 @@
 import AppKit
 import SwiftUI
 
+final class EditorScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        if let textView = documentView as? NSTextView {
+            let targetSize = contentSize
+            if targetSize.width > 0 && targetSize.height > 0 {
+                textView.minSize = targetSize
+                if textView.frame.height < targetSize.height || textView.frame.width < targetSize.width {
+                    var f = textView.frame
+                    f.size.width = max(f.size.width, targetSize.width)
+                    f.size.height = max(f.size.height, targetSize.height)
+                    textView.frame = f
+                }
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let textView = documentView as? NSTextView {
+            window?.makeFirstResponder(textView)
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 final class DroppableTextView: NSTextView {
     var onFileDrop: (([URL]) -> Void)?
 
@@ -55,7 +80,7 @@ struct DarkTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let p = theme.palette
-        let scrollView = NSScrollView()
+        let scrollView = EditorScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -67,13 +92,15 @@ struct DarkTextEditor: NSViewRepresentable {
         let layoutManager = NSLayoutManager()
         textStorage.addLayoutManager(layoutManager)
 
-        let textContainer = NSTextContainer(containerSize: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        let textContainer = NSTextContainer(containerSize: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
         textContainer.widthTracksTextView = true
         layoutManager.addTextContainer(textContainer)
 
-        let textView = DroppableTextView(frame: .zero, textContainer: textContainer)
+        let textView = DroppableTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 600), textContainer: textContainer)
         textView.delegate = context.coordinator
         textView.onFileDrop = onFileDrop
+        textView.isEditable = true
+        textView.isSelectable = true
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
@@ -91,11 +118,11 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.selectedTextAttributes = [.backgroundColor: p.nsEditorSelection]
 
         textView.textContainerInset = NSSize(width: 28, height: 24)
-        textView.minSize = NSSize(width: 0, height: 0)
+        textView.minSize = NSSize(width: 300, height: 300)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
+        textView.autoresizingMask = [.width, .height]
 
         textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
         textView.string = text
@@ -130,6 +157,10 @@ struct DarkTextEditor: NSViewRepresentable {
         let themeChanged = context.coordinator.lastTheme != theme
         let textChanged = textView.string != text
 
+        if tabChanged {
+            context.coordinator.cancelPendingHighlight()
+        }
+
         if themeChanged {
             let p = theme.palette
             scrollView.backgroundColor = p.nsEditorBg
@@ -139,20 +170,40 @@ struct DarkTextEditor: NSViewRepresentable {
             textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
         }
 
-        if tabChanged || textChanged {
-            let selected = tabChanged ? NSRange(location: 0, length: 0) : textView.selectedRange()
+        if tabChanged {
             context.coordinator.isProgrammaticUpdate = true
             textView.string = text
+            textView.undoManager?.removeAllActions()
+            textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
+            if let ts = textView.textStorage {
+                SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
+            }
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            context.coordinator.isProgrammaticUpdate = false
+            if text.isEmpty {
+                DispatchQueue.main.async {
+                    textView.window?.makeFirstResponder(textView)
+                }
+            }
+        } else if textChanged {
+            // Same-tab programmatic edit (e.g., CodeFormatter) — route through shouldChangeText to preserve ⌘Z Undo!
+            let selected = textView.selectedRange()
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            context.coordinator.isProgrammaticUpdate = true
+            if textView.shouldChangeText(in: fullRange, replacementString: text) {
+                textView.replaceCharacters(in: fullRange, with: text)
+                textView.didChangeText()
+            } else {
+                textView.string = text
+            }
             textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
             if let ts = textView.textStorage {
                 SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
             }
             let safeLoc = min(selected.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: safeLoc, length: 0))
-            if tabChanged {
-                scrollView.contentView.scroll(to: .zero)
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-            }
             context.coordinator.isProgrammaticUpdate = false
         } else if kindChanged || themeChanged {
             let selected = textView.selectedRange()
@@ -192,6 +243,11 @@ struct DarkTextEditor: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self)
         }
 
+        func cancelPendingHighlight() {
+            highlightWorkItem?.cancel()
+            highlightWorkItem = nil
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isProgrammaticUpdate, let textView = textView else { return }
             parent.text = textView.string
@@ -201,10 +257,14 @@ struct DarkTextEditor: NSViewRepresentable {
         private func scheduleHighlight() {
             guard parent.fileKind.isCode else { return }
             highlightWorkItem?.cancel()
+            let capturedTabID = parent.tabID
             let kind = parent.fileKind
             let theme = parent.theme
             let item = DispatchWorkItem { [weak self] in
-                guard let textView = self?.textView, let ts = textView.textStorage else { return }
+                guard let self = self,
+                      self.lastTabID == capturedTabID,
+                      let textView = self.textView,
+                      let ts = textView.textStorage else { return }
                 let selected = textView.selectedRange()
                 SyntaxHighlighter.apply(to: ts, fileKind: kind, theme: theme)
                 let maxLoc = (textView.string as NSString).length

@@ -54,6 +54,18 @@ enum FileKind: Equatable {
         self == .markdown
     }
 
+    /// JSON / XML / Plist support interactive collapsible tree view
+    var isStructuredTree: Bool {
+        if case .code(let lang) = self {
+            return ["json", "xml", "plist"].contains(lang.lowercased())
+        }
+        return false
+    }
+
+    var supportsSplitPreview: Bool {
+        isMarkdown || isStructuredTree
+    }
+
     static func detect(for url: URL?) -> FileKind {
         guard let url = url else { return .markdown }
         let ext = url.pathExtension.lowercased()
@@ -66,8 +78,13 @@ enum FileKind: Equatable {
             return .markdown
         }
         if ext.isEmpty {
-            if name == "dockerfile" { return .code(language: "bash") }
-            if name == "makefile" { return .code(language: "bash") }
+            if name == "dockerfile" || name == "makefile" { return .code(language: "bash") }
+            if name == ".env" || name == ".env.local" || name == ".gitignore" || name == ".editorconfig" {
+                return .code(language: "ini")
+            }
+            if name == ".prettierrc" || name == ".eslintrc" {
+                return .code(language: "json")
+            }
             return .code(language: "text")
         }
         return .code(language: ext)
@@ -90,7 +107,11 @@ enum FileKind: Equatable {
     ]
 
     static let allowedExtensionlessNames: Set<String> = [
-        "makefile", "dockerfile", "podfile", "gemfile", "rakefile", "license", "readme", "procfile", ".gitignore", ".env"
+        "makefile", "dockerfile", "podfile", "gemfile", "rakefile", "license", "readme", "procfile"
+    ]
+
+    static let allowedHiddenFiles: Set<String> = [
+        ".gitignore", ".env", ".env.local", ".editorconfig", ".prettierrc", ".eslintrc"
     ]
 }
 
@@ -163,6 +184,9 @@ final class AppState: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var collapsedFolders: Set<URL> = []
     @Published var isWidthPopoverPresented: Bool = false
+    @Published var sortJSONKeysOnFormat: Bool = false {
+        didSet { UserDefaults.standard.set(sortJSONKeysOnFormat, forKey: "kview.sortJSONKeysOnFormat") }
+    }
     @Published var theme: AppTheme = .dark {
         didSet {
             UserDefaults.standard.set(theme.rawValue, forKey: "kview.theme")
@@ -177,6 +201,7 @@ final class AppState: ObservableObject {
     }
 
     private var statusClearTask: Task<Void, Never>?
+    private var sidebarScanTask: Task<Void, Never>?
 
     init() {
         let initial = DocumentTab(fileURL: nil, fileKind: .markdown, text: AppState.welcomeMarkdown)
@@ -189,6 +214,9 @@ final class AppState: ObservableObject {
         }
         if defaults.object(forKey: "kview.isFullPreviewWidth") != nil {
             self.isFullPreviewWidth = defaults.bool(forKey: "kview.isFullPreviewWidth")
+        }
+        if defaults.object(forKey: "kview.sortJSONKeysOnFormat") != nil {
+            self.sortJSONKeysOnFormat = defaults.bool(forKey: "kview.sortJSONKeysOnFormat")
         }
         let savedWidth = defaults.double(forKey: "kview.previewMaxWidth")
         if savedWidth >= 600 && savedWidth <= 2400 {
@@ -289,6 +317,7 @@ final class AppState: ObservableObject {
             let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
             tabs = [empty]
             activeTabID = empty.id
+            if viewMode == .previewOnly { viewMode = .split }
             return
         }
 
@@ -302,6 +331,16 @@ final class AppState: ObservableObject {
 
     func closeActiveTab() {
         closeTab(activeTabID)
+    }
+
+    func confirmCloseAllDirtyTabs() -> Bool {
+        let dirtyTabs = tabs.filter { $0.isDirty && !$0.fileKind.isImage }
+        for tab in dirtyTabs {
+            if !confirmDiscardIfNeeded(for: tab) {
+                return false
+            }
+        }
+        return true
     }
 
     private func shouldReuseCurrentPlaceholderTab() -> Bool {
@@ -401,7 +440,7 @@ final class AppState: ObservableObject {
         formatRequestID = UUID()
     }
 
-    func formatCurrentCode() {
+    func formatCurrentCode(sortKeysOverride: Bool? = nil) {
         guard !currentFileKind.isImage else { return }
         let lang: String
         switch currentFileKind {
@@ -409,7 +448,8 @@ final class AppState: ObservableObject {
         case .code(let l): lang = l
         case .image: return
         }
-        let result = CodeFormatter.format(text, language: lang)
+        let shouldSort = sortKeysOverride ?? sortJSONKeysOnFormat
+        let result = CodeFormatter.format(text, language: lang, sortJSONKeys: shouldSort)
         if result.formatted != text {
             let idx = activeTabIndex
             tabs[idx].text = result.formatted
@@ -454,19 +494,20 @@ final class AppState: ObservableObject {
 
     // MARK: - File Operations
 
-    /// 新建纯空白标签页
     func newDocument() {
         let newTab = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
         tabs.append(newTab)
         activeTabID = newTab.id
+        if viewMode == .previewOnly {
+            viewMode = .split
+        }
         showToast("已新建空标签页")
     }
 
-    /// 在当前目录（或指定位置）新建本地空文件并在新标签页打开
     func newEmptyFileInFolder() {
         let panel = NSSavePanel()
         panel.title = "新建空文件"
-        panel.message = "输入文件名（支持 .md / .swift / .json / .py 等任意后缀）"
+        panel.message = "输入文件名（支持 .md / .json / .xml / .swift / .py 等任意后缀）"
         panel.nameFieldStringValue = "untitled.md"
         panel.canCreateDirectories = true
         if let root = rootFolderURL {
@@ -487,6 +528,9 @@ final class AppState: ObservableObject {
                     tabs.append(newTab)
                 }
                 activeTabID = newTab.id
+                if newTab.fileKind.supportsSplitPreview && viewMode == .previewOnly {
+                    viewMode = .split
+                }
                 let parent = url.deletingLastPathComponent()
                 if rootFolderURL == nil {
                     rootFolderURL = parent
@@ -504,7 +548,7 @@ final class AppState: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.message = "选择 Markdown、代码、图片文件或文件夹"
+        panel.message = "选择 Markdown、代码、JSON/XML、图片文件或文件夹"
         if panel.runModal() == .OK {
             for url in panel.urls {
                 handleOpen(url: url)
@@ -534,7 +578,6 @@ final class AppState: ObservableObject {
     }
 
     func openFile(url: URL) {
-        // If already open in a tab, just switch to it
         if let existing = tabs.first(where: { $0.fileURL == url }) {
             activeTabID = existing.id
             return
@@ -554,7 +597,7 @@ final class AppState: ObservableObject {
             )
         } else {
             do {
-                let content = try String(contentsOf: url, encoding: .utf8)
+                let content = try Self.readTextFile(at: url)
                 newTab = DocumentTab(
                     fileURL: url,
                     fileKind: kind,
@@ -635,16 +678,34 @@ final class AppState: ObservableObject {
         return false
     }
 
+    private static func readTextFile(at url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
+        if let utf16 = String(data: data, encoding: .utf16) { return utf16 }
+        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        if let gb = String(data: data, encoding: gb18030) { return gb }
+        if let latin1 = String(data: data, encoding: .isoLatin1) { return latin1 }
+        throw NSError(domain: "KView", code: 1, userInfo: [NSLocalizedDescriptionKey: "不支持的文件编码"])
+    }
+
     func refreshSidebar() {
+        sidebarScanTask?.cancel()
         guard let root = rootFolderURL else {
             sidebarNodes = []
             return
         }
-        sidebarNodes = buildTree(at: root, depth: 0)
+        sidebarScanTask = Task { [weak self] in
+            let nodes = await Task.detached(priority: .userInitiated) {
+                var budget = 2500
+                return Self.buildTree(at: root, depth: 0, remainingBudget: &budget)
+            }.value
+            if Task.isCancelled { return }
+            self?.sidebarNodes = nodes
+        }
     }
 
-    private func buildTree(at directory: URL, depth: Int) -> [FileNode] {
-        guard depth < 6 else { return [] }
+    nonisolated private static func buildTree(at directory: URL, depth: Int, remainingBudget: inout Int) -> [FileNode] {
+        guard depth < 6, remainingBudget > 0 else { return [] }
         let fm = FileManager.default
         let ignoredNames: Set<String> = [
             ".git", ".build", ".swiftpm", "node_modules", ".DS_Store", "DerivedData", "Pods", "dist", "build", "__pycache__", ".venv"
@@ -653,7 +714,7 @@ final class AppState: ObservableObject {
         guard let items = try? fm.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
-            options: [.skipsHiddenFiles]
+            options: []
         ) else {
             return []
         }
@@ -662,24 +723,34 @@ final class AppState: ObservableObject {
         var files: [FileNode] = []
 
         for item in items {
+            if remainingBudget <= 0 { break }
             let name = item.lastPathComponent
+            let lowerName = name.lowercased()
             if ignoredNames.contains(name) || name.hasSuffix(".app") { continue }
+
             let resourceValues = try? item.resourceValues(forKeys: [.isDirectoryKey])
             let isDir = resourceValues?.isDirectory ?? false
 
+            if name.hasPrefix(".") {
+                if isDir || !FileKind.allowedHiddenFiles.contains(lowerName) {
+                    continue
+                }
+            }
+
             if isDir {
-                let sub = buildTree(at: item, depth: depth + 1)
+                let sub = buildTree(at: item, depth: depth + 1, remainingBudget: &remainingBudget)
                 if !sub.isEmpty {
                     dirs.append(FileNode(id: item, url: item, name: name, isDirectory: true, children: sub))
                 }
             } else {
                 let ext = item.pathExtension.lowercased()
-                let lowerName = name.lowercased()
                 let isSupported = FileKind.markdownExtensions.contains(ext)
                     || FileKind.codeExtensions.contains(ext)
                     || FileKind.imageExtensions.contains(ext)
                     || FileKind.allowedExtensionlessNames.contains(lowerName)
+                    || FileKind.allowedHiddenFiles.contains(lowerName)
                 if isSupported {
+                    remainingBudget -= 1
                     files.append(FileNode(id: item, url: item, name: name, isDirectory: false, children: nil))
                 }
             }
@@ -693,18 +764,19 @@ final class AppState: ObservableObject {
     static let welcomeMarkdown = """
     # KView
 
-    极简深色模式 **macOS 原生 Markdown、代码与图片预览编辑器**。
+    极简 **macOS 原生 Markdown、JSON/XML 树视图、代码与图片预览编辑器**。
 
     ## 常用快捷键
 
     | 操作 | 快捷键 | 说明 |
     | :--- | :--- | :--- |
     | 新建空标签 / 关闭标签 | `⌘ T` / `⌘ W` | 顶部多标签自由切换（`⇧⌘[` / `⇧⌘]`） |
-    | 代码格式化 | `⇧⌥ F` | 代码文件默认单栏语法高亮，支持一键格式化 |
-    | 切换左侧目录 | `⌘ \\` | 支持 Markdown、各类代码与图片文件 |
+    | 深色 / 浅色切换 | `⇧⌘ L` | 柔和 One Dark 与清透浅色无缝切换 |
+    | 代码格式化 | `⇧⌥ F` | 默认保持原键顺序，支持 `⌘ Z` 撤销 |
+    | JSON / XML 节点树 | `⌘ 1` / `⌘ 2` / `⌘ 3` | 支持节点展开/收起、搜索与路径复制 |
     | 调节预览行宽 | `⌘ [` / `⌘ ]` / `⌘ 0` | 收窄 / 加宽 / 一键满宽 |
 
-    ## UML 类图预览（离线原生渲染）
+    ## UML 类图预览（Mermaid & PlantUML）
 
     ```mermaid
     classDiagram
@@ -718,35 +790,12 @@ final class AppState: ObservableObject {
             +String rawText
             +renderHTML() String
         }
-        class CodeDoc {
-            +String language
-            +format() String
-        }
-        class ImageDoc {
-            +Double zoom
-            +fitToWindow() Void
+        class StructuredDoc {
+            +String format
+            +expandAll() Void
         }
         Document <|-- MarkdownDoc : extends
-        Document <|-- CodeDoc : extends
-        Document <|-- ImageDoc : extends
-    ```
-
-    ### PlantUML 类图示例
-
-    ```plantuml
-    @startuml
-    interface Renderer {
-        +render(input: String) String
-    }
-    class MarkdownRenderer implements Renderer {
-        -Boolean fullWidth
-        +render(input: String) String
-    }
-    class UMLRenderer implements Renderer {
-        +renderSVG(code: String) String
-    }
-    MarkdownRenderer "1" *--> "1" UMLRenderer : embeds
-    @enduml
+        Document <|-- StructuredDoc : extends
     ```
     """
 }

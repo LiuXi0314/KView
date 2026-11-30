@@ -1,15 +1,18 @@
 import Foundation
 
 enum CodeFormatter {
-    static func format(_ input: String, language: String) -> (formatted: String, label: String) {
+    static func format(_ input: String, language: String, sortJSONKeys: Bool = false) -> (formatted: String, label: String) {
         let lang = language.lowercased()
         switch lang {
         case "json":
-            if let pretty = formatJSON(input) {
-                return (pretty, "JSON")
+            if sortJSONKeys, let sorted = formatJSONSorted(input) {
+                return (sorted, "JSON（已排序）")
+            }
+            if let preserved = formatJSONPreservingOrder(input) {
+                return (preserved, "JSON")
             }
             return (formatBraceCode(input), "JSON")
-        case "html", "htm", "xml", "svg":
+        case "html", "htm", "xml", "svg", "plist":
             return (formatXML(input), lang.uppercased())
         case "swift", "js", "javascript", "ts", "typescript", "jsx", "tsx",
              "java", "kt", "kotlin", "c", "cpp", "cc", "h", "hpp", "m", "mm",
@@ -22,7 +25,83 @@ enum CodeFormatter {
         }
     }
 
-    private static func formatJSON(_ input: String) -> String? {
+    /// Formats valid JSON while strictly preserving original key order
+    private static func formatJSONPreservingOrder(_ input: String) -> String? {
+        guard let data = input.data(using: .utf8),
+              (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) != nil else {
+            return nil
+        }
+
+        let chars = Array(input)
+        var out = ""
+        out.reserveCapacity(input.count + input.count / 4)
+        var indent = 0
+        let unit = "  "
+        var i = 0
+        var inString = false
+
+        while i < chars.count {
+            let c = chars[i]
+            if inString {
+                out.append(c)
+                if c == "\\" && i + 1 < chars.count {
+                    i += 1
+                    out.append(chars[i])
+                } else if c == "\"" {
+                    inString = false
+                }
+                i += 1
+                continue
+            }
+
+            if c == "\"" {
+                inString = true
+                out.append(c)
+                i += 1
+                continue
+            }
+
+            if c == " " || c == "\t" || c == "\n" || c == "\r" {
+                i += 1
+                continue
+            }
+
+            switch c {
+            case "{", "[":
+                out.append(c)
+                // Look ahead for empty {} or []
+                var j = i + 1
+                while j < chars.count && (chars[j] == " " || chars[j] == "\t" || chars[j] == "\n" || chars[j] == "\r") {
+                    j += 1
+                }
+                if j < chars.count && ((c == "{" && chars[j] == "}") || (c == "[" && chars[j] == "]")) {
+                    out.append(chars[j])
+                    i = j + 1
+                    continue
+                }
+                indent += 1
+                out.append("\n")
+                out.append(String(repeating: unit, count: indent))
+            case "}", "]":
+                indent = max(0, indent - 1)
+                out.append("\n")
+                out.append(String(repeating: unit, count: indent))
+                out.append(c)
+            case ",":
+                out.append(",\n")
+                out.append(String(repeating: unit, count: indent))
+            case ":":
+                out.append(": ")
+            default:
+                out.append(c)
+            }
+            i += 1
+        }
+
+        return out + "\n"
+    }
+
+    private static func formatJSONSorted(_ input: String) -> String? {
         guard let data = input.data(using: .utf8) else { return nil }
         guard let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
             return nil
@@ -44,9 +123,21 @@ enum CodeFormatter {
         var result: [String] = []
         var indentLevel = 0
         var inBlockComment = false
+        var inTripleQuote = false
+        var inBacktickString = false
         let indentUnit = "    "
 
         for rawLine in lines {
+            if inTripleQuote || inBacktickString {
+                result.append(rawLine)
+                updateMultilineStringState(
+                    in: rawLine,
+                    inTripleQuote: &inTripleQuote,
+                    inBacktickString: &inBacktickString
+                )
+                continue
+            }
+
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
                 if result.last != "" {
@@ -55,7 +146,6 @@ enum CodeFormatter {
                 continue
             }
 
-            // Adjust leading closing braces/brackets
             var leadingClose = 0
             for ch in trimmed {
                 if ch == "}" || ch == "]" || ch == ")" {
@@ -68,8 +158,12 @@ enum CodeFormatter {
             let effectiveIndent = max(0, indentLevel - leadingClose)
             result.append(String(repeating: indentUnit, count: effectiveIndent) + trimmed)
 
-            // Count net brace delta ignoring strings and comments
-            let delta = netBraceDelta(in: trimmed, inBlockComment: &inBlockComment)
+            let delta = netBraceDelta(
+                in: trimmed,
+                inBlockComment: &inBlockComment,
+                inTripleQuote: &inTripleQuote,
+                inBacktickString: &inBacktickString
+            )
             indentLevel = max(0, indentLevel + delta)
         }
 
@@ -79,17 +173,50 @@ enum CodeFormatter {
         return result.joined(separator: "\n") + (result.isEmpty ? "" : "\n")
     }
 
-    private static func netBraceDelta(in line: String, inBlockComment: inout Bool) -> Int {
+    private static func updateMultilineStringState(
+        in line: String,
+        inTripleQuote: inout Bool,
+        inBacktickString: inout Bool
+    ) {
+        let chars = Array(line)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\" {
+                i += 2
+                continue
+            }
+            if inTripleQuote {
+                if i + 2 < chars.count && chars[i] == "\"" && chars[i + 1] == "\"" && chars[i + 2] == "\"" {
+                    inTripleQuote = false
+                    i += 3
+                    continue
+                }
+            } else if inBacktickString {
+                if c == "`" {
+                    inBacktickString = false
+                }
+            }
+            i += 1
+        }
+    }
+
+    private static func netBraceDelta(
+        in line: String,
+        inBlockComment: inout Bool,
+        inTripleQuote: inout Bool,
+        inBacktickString: inout Bool
+    ) -> Int {
         let chars = Array(line)
         var i = 0
         var delta = 0
         var inSingleQuote = false
         var inDoubleQuote = false
-        var inBacktick = false
 
         while i < chars.count {
             let c = chars[i]
             let next: Character? = (i + 1 < chars.count) ? chars[i + 1] : nil
+            let next2: Character? = (i + 2 < chars.count) ? chars[i + 2] : nil
 
             if inBlockComment {
                 if c == "*" && next == "/" {
@@ -97,6 +224,24 @@ enum CodeFormatter {
                     i += 2
                     continue
                 }
+                i += 1
+                continue
+            }
+
+            if inTripleQuote {
+                if c == "\\" { i += 2; continue }
+                if c == "\"" && next == "\"" && next2 == "\"" {
+                    inTripleQuote = false
+                    i += 3
+                    continue
+                }
+                i += 1
+                continue
+            }
+
+            if inBacktickString {
+                if c == "\\" { i += 2; continue }
+                if c == "`" { inBacktickString = false }
                 i += 1
                 continue
             }
@@ -115,13 +260,6 @@ enum CodeFormatter {
                 continue
             }
 
-            if inBacktick {
-                if c == "\\" { i += 2; continue }
-                if c == "`" { inBacktick = false }
-                i += 1
-                continue
-            }
-
             if c == "/" && next == "/" {
                 break
             }
@@ -130,9 +268,14 @@ enum CodeFormatter {
                 i += 2
                 continue
             }
+            if c == "\"" && next == "\"" && next2 == "\"" {
+                inTripleQuote = true
+                i += 3
+                continue
+            }
             if c == "'" { inSingleQuote = true; i += 1; continue }
             if c == "\"" { inDoubleQuote = true; i += 1; continue }
-            if c == "`" { inBacktick = true; i += 1; continue }
+            if c == "`" { inBacktickString = true; i += 1; continue }
 
             if c == "{" || c == "[" {
                 delta += 1
@@ -146,7 +289,6 @@ enum CodeFormatter {
 
     private static func formatXML(_ input: String) -> String {
         let normalized = input.replacingOccurrences(of: "\r\n", with: "\n")
-        // Split adjacent tags onto separate lines while preserving content
         let spaced = normalized.replacingOccurrences(
             of: ">\\s*<",
             with: ">\n<",
@@ -215,7 +357,6 @@ enum CodeFormatter {
                 continue
             }
             consecutiveBlanks = 0
-            // Ensure space after ATX heading hashes
             if let range = trimmedTrailing.range(of: "^(#{1,6})([^#\\s])", options: .regularExpression) {
                 let prefix = String(trimmedTrailing[range])
                 let hashes = prefix.dropLast()

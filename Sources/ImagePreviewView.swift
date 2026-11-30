@@ -2,6 +2,49 @@ import AppKit
 import SwiftUI
 import WebKit
 
+private final class CachedImageEntry {
+    let image: NSImage
+    let modDate: Date?
+    let pixelSizeText: String
+    let fileSizeText: String
+
+    init(image: NSImage, modDate: Date?, pixelSizeText: String, fileSizeText: String) {
+        self.image = image
+        self.modDate = modDate
+        self.pixelSizeText = pixelSizeText
+        self.fileSizeText = fileSizeText
+    }
+}
+
+private enum ImagePreviewCache {
+    private static var cache: [URL: CachedImageEntry] = [:]
+
+    static func entry(for url: URL) -> CachedImageEntry? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let modDate = attrs?[.modificationDate] as? Date
+        if let existing = cache[url], existing.modDate == modDate {
+            return existing
+        }
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        let pixelText: String
+        if let rep = img.representations.first, rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
+            pixelText = "\(rep.pixelsWide) × \(rep.pixelsHigh) px"
+        } else {
+            pixelText = "\(Int(img.size.width)) × \(Int(img.size.height)) pt"
+        }
+        let sizeText: String
+        if let size = attrs?[.size] as? Int64 {
+            sizeText = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        } else {
+            sizeText = ""
+        }
+        let entry = CachedImageEntry(image: img, modDate: modDate, pixelSizeText: pixelText, fileSizeText: sizeText)
+        if cache.count > 24 { cache.removeAll() }
+        cache[url] = entry
+        return entry
+    }
+}
+
 struct ImagePreviewView: View {
     let url: URL
     @ObservedObject var state: AppState
@@ -12,21 +55,18 @@ struct ImagePreviewView: View {
         url.pathExtension.lowercased() == "svg"
     }
 
-    private var nsImage: NSImage? {
+    private var cachedEntry: CachedImageEntry? {
         guard !isSVG else { return nil }
-        return NSImage(contentsOf: url)
+        return ImagePreviewCache.entry(for: url)
     }
 
     private var pixelSizeText: String {
         if isSVG { return "矢量 SVG" }
-        guard let img = nsImage else { return "未知尺寸" }
-        if let rep = img.representations.first, rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
-            return "\(rep.pixelsWide) × \(rep.pixelsHigh) px"
-        }
-        return "\(Int(img.size.width)) × \(Int(img.size.height)) pt"
+        return cachedEntry?.pixelSizeText ?? "未知尺寸"
     }
 
     private var fileSizeText: String {
+        if let cached = cachedEntry?.fileSizeText { return cached }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? Int64 else {
             return ""
@@ -135,7 +175,7 @@ struct ImagePreviewView: View {
 
                     if isSVG {
                         SVGImageWebView(url: url, zoom: state.imageFitToWindow ? 1.0 : state.imageZoom, isDark: state.theme.isDark)
-                    } else if let img = nsImage {
+                    } else if let img = cachedEntry?.image {
                         if state.imageFitToWindow {
                             Image(nsImage: img)
                                 .resizable()
@@ -178,35 +218,60 @@ private struct SVGImageWebView: NSViewRepresentable {
     let zoom: Double
     let isDark: Bool
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> WKWebView {
         let webView = WKWebView(frame: .zero)
         webView.setValue(false, forKey: "drawsBackground")
-        loadSVG(into: webView)
+        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        loadSVG(into: webView)
+        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark)
     }
 
-    private func loadSVG(into webView: WKWebView) {
-        let svgContent = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let bg = isDark ? "#262A32" : "#FCFCFE"
-        let html = """
-        <!DOCTYPE html>
-        <html>
-        <head><meta charset="UTF-8"><style>
-          html, body {
-            margin: 0; padding: 24px; min-height: 100vh;
-            display: flex; align-items: center; justify-content: center;
-            background: \(bg); box-sizing: border-box;
-          }
-          .wrap { transform: scale(\(zoom)); transform-origin: center center; }
-          svg { max-width: 90vw; max-height: 85vh; height: auto; }
-        </style></head>
-        <body><div class="wrap">\(svgContent)</div></body>
-        </html>
-        """
-        webView.loadHTMLString(html, baseURL: nil)
+    final class Coordinator {
+        private var lastURL: URL?
+        private var lastZoom: Double = -1
+        private var lastIsDark: Bool?
+
+        func loadIfNeeded(into webView: WKWebView, url: URL, zoom: Double, isDark: Bool) {
+            let bg = isDark ? "#262A32" : "#FCFCFE"
+            if lastURL != url {
+                lastURL = url
+                lastZoom = zoom
+                lastIsDark = isDark
+                let svgContent = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+                let html = """
+                <!DOCTYPE html>
+                <html>
+                <head><meta charset="UTF-8"><style>
+                  html, body {
+                    margin: 0; padding: 24px; min-height: 100vh;
+                    display: flex; align-items: center; justify-content: center;
+                    background: \(bg); box-sizing: border-box;
+                  }
+                  .wrap { transform: scale(\(zoom)); transform-origin: center center; transition: transform 0.08s ease-out; }
+                  svg { max-width: 90vw; max-height: 85vh; height: auto; }
+                </style></head>
+                <body><div class="wrap">\(svgContent)</div></body>
+                </html>
+                """
+                webView.loadHTMLString(html, baseURL: url.deletingLastPathComponent())
+                return
+            }
+
+            if lastIsDark != isDark {
+                lastIsDark = isDark
+                webView.evaluateJavaScript("document.documentElement.style.background='\(bg)';document.body.style.background='\(bg)';", completionHandler: nil)
+            }
+            if abs(lastZoom - zoom) > 0.005 {
+                lastZoom = zoom
+                webView.evaluateJavaScript("var w=document.querySelector('.wrap');if(w)w.style.transform='scale(\(zoom))';", completionHandler: nil)
+            }
+        }
     }
 }

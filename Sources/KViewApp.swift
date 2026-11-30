@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var openURLHandler: (([URL]) -> Void)?
+    var confirmCloseHandler: (() -> Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -13,6 +14,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !urls.isEmpty {
             openURLHandler?(urls)
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let confirm = confirmCloseHandler, !confirm() {
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if let confirm = confirmCloseHandler {
+            return confirm()
+        }
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -35,6 +50,9 @@ struct KViewApp: App {
                         for url in urls {
                             state.handleOpen(url: url)
                         }
+                    }
+                    appDelegate.confirmCloseHandler = {
+                        state.confirmCloseAllDirtyTabs()
                     }
                     configureWindowAppearance()
                 }
@@ -121,8 +139,12 @@ struct KViewApp: App {
             }
 
             CommandMenu("格式") {
-                Button("格式化代码 / 文档") { state.formatCurrentCode() }
+                Button("格式化代码 / 文档（保持原顺序）") { state.formatCurrentCode(sortKeysOverride: false) }
                     .keyboardShortcut("f", modifiers: [.shift, .option])
+
+                Button("格式化 JSON（按键名排序）") { state.formatCurrentCode(sortKeysOverride: true) }
+
+                Toggle("JSON 格式化默认按键名排序", isOn: $state.sortJSONKeysOnFormat)
 
                 Divider()
 
@@ -148,6 +170,7 @@ struct KViewApp: App {
         DispatchQueue.main.async {
             NSApp.appearance = state.theme.nsAppearance
             if let window = NSApp.windows.first {
+                window.delegate = appDelegate
                 window.appearance = state.theme.nsAppearance
                 window.styleMask.insert(.fullSizeContentView)
                 window.titlebarAppearsTransparent = true
