@@ -1,31 +1,24 @@
 import AppKit
 import SwiftUI
 
-final class LineNumberRulerView: NSRulerView {
+/// Standalone sibling gutter view (avoids macOS NSRulerView/NSBannerView rendering conflicts inside SwiftUI HSplitView)
+final class LineNumberGutterView: NSView {
+    weak var scrollView: NSScrollView?
     weak var textView: NSTextView?
     var theme: AppTheme = .dark {
         didSet { needsDisplay = true }
     }
-
-    init(scrollView: NSScrollView, textView: NSTextView, theme: AppTheme) {
-        self.textView = textView
-        self.theme = theme
-        super.init(scrollView: scrollView, orientation: .verticalRuler)
-        self.clientView = textView
-        self.ruleThickness = 44
-    }
-
-    required init(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+    var gutterWidth: CGFloat = 46 {
+        didSet {
+            if abs(oldValue - gutterWidth) > 0.5 {
+                superview?.needsLayout = true
+            }
+        }
     }
 
     override var isFlipped: Bool { true }
 
-    override func drawHashMarksAndLabels(in rect: NSRect) {
-        guard let textView = textView,
-              let layoutManager = textView.layoutManager,
-              let textContainer = textView.textContainer else { return }
-
+    override func draw(_ dirtyRect: NSRect) {
         let isDark = theme.isDark
         let bgColor = isDark
             ? NSColor(red: 0.145, green: 0.161, blue: 0.188, alpha: 1.0)
@@ -41,14 +34,17 @@ final class LineNumberRulerView: NSRulerView {
             : NSColor(red: 0.18, green: 0.22, blue: 0.30, alpha: 1.0)
 
         bgColor.setFill()
-        rect.fill()
+        dirtyRect.fill()
 
         borderColor.setFill()
-        NSRect(x: bounds.width - 1, y: rect.minY, width: 1, height: rect.height).fill()
+        NSRect(x: bounds.width - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
+
+        guard let textView = textView,
+              let scrollView = scrollView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else { return }
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        let visibleRect = scrollView?.contentView.bounds ?? textView.visibleRect
-        let insetY = textView.textContainerInset.height
         let text = textView.string as NSString
 
         let selectedLoc = textView.selectedRange().location
@@ -68,16 +64,20 @@ final class LineNumberRulerView: NSRulerView {
             return line
         }()
 
+        let textOrigin = textView.textContainerOrigin
+
         if text.length == 0 {
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: activeColor]
             let label = "1" as NSString
             let size = label.size(withAttributes: attrs)
-            let y = insetY - visibleRect.origin.y + 2
-            label.draw(at: NSPoint(x: ruleThickness - size.width - 10, y: y), withAttributes: attrs)
+            let pt = convert(NSPoint(x: 0, y: textOrigin.y + 2), from: textView)
+            label.draw(at: NSPoint(x: bounds.width - size.width - 10, y: pt.y), withAttributes: attrs)
             return
         }
 
-        let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        layoutManager.ensureLayout(for: textContainer)
+        let visibleRectInText = textView.visibleRect
+        let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRectInText, in: textContainer)
         let visibleCharRange = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)
 
         var lineNumber = 1
@@ -97,8 +97,9 @@ final class LineNumberRulerView: NSRulerView {
         while index < maxIndex {
             let lineRange = text.lineRange(for: NSRange(location: index, length: 0))
             let glyphIndex = layoutManager.glyphIndexForCharacter(at: lineRange.location)
-            var lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
-            lineRect.origin.y += insetY - visibleRect.origin.y
+            let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let rectInTextView = NSRect(x: 0, y: lineRect.origin.y + textOrigin.y, width: 1, height: lineRect.height)
+            let converted = convert(rectInTextView, from: textView)
 
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
@@ -106,8 +107,8 @@ final class LineNumberRulerView: NSRulerView {
             ]
             let label = "\(lineNumber)" as NSString
             let size = label.size(withAttributes: attrs)
-            let drawY = lineRect.origin.y + (lineRect.height - size.height) / 2
-            label.draw(at: NSPoint(x: ruleThickness - size.width - 10, y: drawY), withAttributes: attrs)
+            let drawY = converted.origin.y + (converted.height - size.height) / 2
+            label.draw(at: NSPoint(x: bounds.width - size.width - 10, y: drawY), withAttributes: attrs)
 
             lineNumber += 1
             let nextIdx = NSMaxRange(lineRange)
@@ -118,17 +119,18 @@ final class LineNumberRulerView: NSRulerView {
         if text.length > 0 {
             let lastChar = text.character(at: text.length - 1)
             if lastChar == 10 || lastChar == 13 {
-                var extraRect = layoutManager.extraLineFragmentRect
+                let extraRect = layoutManager.extraLineFragmentRect
                 if extraRect.height > 0 {
-                    extraRect.origin.y += insetY - visibleRect.origin.y
+                    let rectInTextView = NSRect(x: 0, y: extraRect.origin.y + textOrigin.y, width: 1, height: extraRect.height)
+                    let converted = convert(rectInTextView, from: textView)
                     let attrs: [NSAttributedString.Key: Any] = [
                         .font: font,
                         .foregroundColor: (lineNumber == activeLineNumber) ? activeColor : normalColor
                     ]
                     let label = "\(lineNumber)" as NSString
                     let size = label.size(withAttributes: attrs)
-                    let drawY = extraRect.origin.y + (extraRect.height - size.height) / 2
-                    label.draw(at: NSPoint(x: ruleThickness - size.width - 10, y: drawY), withAttributes: attrs)
+                    let drawY = converted.origin.y + (converted.height - size.height) / 2
+                    label.draw(at: NSPoint(x: bounds.width - size.width - 10, y: drawY), withAttributes: attrs)
                 }
             }
         }
@@ -143,6 +145,33 @@ final class EditorScrollView: NSScrollView {
             textView.setSelectedRange(NSRange(location: endLoc, length: 0))
         }
         super.mouseDown(with: event)
+    }
+}
+
+final class EditorContainerView: NSView {
+    let gutterView: LineNumberGutterView
+    let scrollView: EditorScrollView
+
+    init(gutterView: LineNumberGutterView, scrollView: EditorScrollView) {
+        self.gutterView = gutterView
+        self.scrollView = scrollView
+        super.init(frame: .zero)
+        addSubview(gutterView)
+        addSubview(scrollView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        let gw = gutterView.gutterWidth
+        let h = bounds.height
+        let w = bounds.width
+        gutterView.frame = NSRect(x: 0, y: 0, width: gw, height: h)
+        scrollView.frame = NSRect(x: gw, y: 0, width: max(0, w - gw), height: h)
+        gutterView.needsDisplay = true
     }
 }
 
@@ -228,7 +257,7 @@ struct DarkTextEditor: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> EditorContainerView {
         let p = theme.palette
         let scrollView = EditorScrollView()
         scrollView.hasVerticalScroller = true
@@ -238,8 +267,8 @@ struct DarkTextEditor: NSViewRepresentable {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = p.nsEditorBg
 
-        // Use NSTextView(frame:) so AppKit owns and retains NSTextStorage/NSLayoutManager/NSTextContainer safely under -O
-        let textView = DroppableTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 600))
+        let textView = DroppableTextView(usingTextLayoutManager: false)
+        textView.frame = NSRect(x: 0, y: 0, width: 600, height: 600)
         textView.delegate = context.coordinator
         textView.onFileDrop = onFileDrop
         textView.onFormat = onFormat
@@ -260,6 +289,8 @@ struct DarkTextEditor: NSViewRepresentable {
 
         textView.drawsBackground = true
         textView.backgroundColor = p.nsEditorBg
+        textView.textColor = p.nsEditorText
+        textView.font = SyntaxHighlighter.editorFont
         textView.insertionPointColor = p.nsEditorCursor
         textView.selectedTextAttributes = [.backgroundColor: p.nsEditorSelection]
 
@@ -279,18 +310,22 @@ struct DarkTextEditor: NSViewRepresentable {
         }
 
         scrollView.documentView = textView
-        let ruler = LineNumberRulerView(scrollView: scrollView, textView: textView, theme: theme)
-        scrollView.verticalRulerView = ruler
-        scrollView.hasVerticalRuler = true
-        scrollView.rulersVisible = true
+
+        let gutter = LineNumberGutterView()
+        gutter.scrollView = scrollView
+        gutter.textView = textView
+        gutter.theme = theme
+
+        let container = EditorContainerView(gutterView: gutter, scrollView: scrollView)
 
         scrollView.contentView.postsBoundsChangedNotifications = true
         context.coordinator.textView = textView
         context.coordinator.scrollView = scrollView
-        context.coordinator.rulerView = ruler
+        context.coordinator.gutterView = gutter
         context.coordinator.lastTabID = tabID
         context.coordinator.lastFileKind = fileKind
         context.coordinator.lastTheme = theme
+        context.coordinator.updateGutterWidth()
 
         NotificationCenter.default.addObserver(
             context.coordinator,
@@ -305,11 +340,12 @@ struct DarkTextEditor: NSViewRepresentable {
             object: textView
         )
 
-        return scrollView
+        return container
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    func updateNSView(_ container: EditorContainerView, context: Context) {
         context.coordinator.parent = self
+        let scrollView = container.scrollView
         guard let textView = context.coordinator.textView else { return }
         textView.onFormat = onFormat
         textView.onFormatSortedJSON = onFormatSortedJSON
@@ -328,10 +364,11 @@ struct DarkTextEditor: NSViewRepresentable {
             let p = theme.palette
             scrollView.backgroundColor = p.nsEditorBg
             textView.backgroundColor = p.nsEditorBg
+            textView.textColor = p.nsEditorText
             textView.insertionPointColor = p.nsEditorCursor
             textView.selectedTextAttributes = [.backgroundColor: p.nsEditorSelection]
             textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
-            context.coordinator.rulerView?.theme = theme
+            context.coordinator.gutterView?.theme = theme
         }
 
         if tabChanged {
@@ -345,8 +382,8 @@ struct DarkTextEditor: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             scrollView.contentView.scroll(to: .zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
-            context.coordinator.updateRulerThickness()
-            context.coordinator.rulerView?.needsDisplay = true
+            context.coordinator.updateGutterWidth()
+            context.coordinator.gutterView?.needsDisplay = true
             context.coordinator.isProgrammaticUpdate = false
             if text.isEmpty {
                 DispatchQueue.main.async {
@@ -369,8 +406,8 @@ struct DarkTextEditor: NSViewRepresentable {
             }
             let safeLoc = min(selected.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: safeLoc, length: 0))
-            context.coordinator.updateRulerThickness()
-            context.coordinator.rulerView?.needsDisplay = true
+            context.coordinator.updateGutterWidth()
+            context.coordinator.gutterView?.needsDisplay = true
             context.coordinator.isProgrammaticUpdate = false
         } else if kindChanged || themeChanged {
             let selected = textView.selectedRange()
@@ -379,7 +416,7 @@ struct DarkTextEditor: NSViewRepresentable {
             }
             let maxLoc = (textView.string as NSString).length
             textView.setSelectedRange(NSRange(location: min(selected.location, maxLoc), length: min(selected.length, max(0, maxLoc - selected.location))))
-            context.coordinator.rulerView?.needsDisplay = true
+            context.coordinator.gutterView?.needsDisplay = true
         }
 
         context.coordinator.lastTabID = tabID
@@ -396,7 +433,7 @@ struct DarkTextEditor: NSViewRepresentable {
         var parent: DarkTextEditor
         weak var textView: DroppableTextView?
         weak var scrollView: NSScrollView?
-        weak var rulerView: LineNumberRulerView?
+        weak var gutterView: LineNumberGutterView?
         var lastFormatID: UUID?
         var lastTabID: UUID?
         var lastFileKind: FileKind?
@@ -417,26 +454,26 @@ struct DarkTextEditor: NSViewRepresentable {
             highlightWorkItem = nil
         }
 
-        func updateRulerThickness() {
-            guard let textView = textView, let ruler = rulerView else { return }
+        func updateGutterWidth() {
+            guard let textView = textView, let gutter = gutterView else { return }
             let lines = max(1, textView.string.components(separatedBy: .newlines).count)
             let digits = max(3, String(lines).count)
             let desired = CGFloat(digits) * 8.5 + 18
-            if abs(ruler.ruleThickness - desired) > 2 {
-                ruler.ruleThickness = desired
+            if abs(gutter.gutterWidth - desired) > 2 {
+                gutter.gutterWidth = desired
             }
         }
 
         func textDidChange(_ notification: Notification) {
             guard !isProgrammaticUpdate, let textView = textView else { return }
             parent.text = textView.string
-            updateRulerThickness()
-            rulerView?.needsDisplay = true
+            updateGutterWidth()
+            gutterView?.needsDisplay = true
             scheduleHighlight()
         }
 
         @objc func selectionDidChange(_ notification: Notification) {
-            rulerView?.needsDisplay = true
+            gutterView?.needsDisplay = true
         }
 
         private func scheduleHighlight() {
@@ -461,7 +498,7 @@ struct DarkTextEditor: NSViewRepresentable {
         }
 
         @objc func boundsDidChange(_ notification: Notification) {
-            rulerView?.needsDisplay = true
+            gutterView?.needsDisplay = true
             guard !isProgrammaticUpdate,
                   let scrollView = scrollView,
                   let docView = scrollView.documentView else { return }
@@ -505,8 +542,8 @@ struct DarkTextEditor: NSViewRepresentable {
                 textView.didChangeText()
                 textView.setSelectedRange(NSRange(location: range.location + cursorOffset, length: 0))
                 parent.text = textView.string
-                updateRulerThickness()
-                rulerView?.needsDisplay = true
+                updateGutterWidth()
+                gutterView?.needsDisplay = true
             }
         }
     }
