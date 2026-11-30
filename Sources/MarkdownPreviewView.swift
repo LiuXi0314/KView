@@ -2,7 +2,16 @@ import AppKit
 import SwiftUI
 import WebKit
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: WKScriptMessageHandler?
+    init(_ delegate: WKScriptMessageHandler) { self.delegate = delegate }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        delegate?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 struct MarkdownPreviewView: NSViewRepresentable {
+    let tabID: UUID
     let markdown: String
     let fileKind: FileKind
     let theme: AppTheme
@@ -18,12 +27,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        config.userContentController.add(WeakScriptMessageHandler(context.coordinator), name: "copyText")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
 
         context.coordinator.webView = webView
+        context.coordinator.lastTabID = tabID
         context.coordinator.pendingMarkdown = markdown
         context.coordinator.pendingFileKind = fileKind
         context.coordinator.pendingTheme = theme
@@ -36,15 +47,16 @@ struct MarkdownPreviewView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.htmlTemplate)
         context.coordinator.updateTheme(theme)
-        context.coordinator.updateContent(markdown, kind: fileKind)
+        context.coordinator.updateContent(markdown, kind: fileKind, tabID: tabID)
         context.coordinator.updateScroll(scrollFraction)
         context.coordinator.updateMaxWidth(maxWidth)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var isLoaded = false
         var currentBaseURL: URL?
+        var lastTabID: UUID?
         var pendingMarkdown: String = ""
         var pendingFileKind: FileKind = .markdown
         var pendingTheme: AppTheme = .dark
@@ -56,6 +68,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
         private var lastAppliedMaxWidth: Double = -1
         private var debounceWorkItem: DispatchWorkItem?
 
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "copyText", let text = message.body as? String {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+        }
+
         func updateBaseURLIfNeeded(_ newBaseURL: URL?, template: String) {
             guard newBaseURL != currentBaseURL, let webView = webView else { return }
             currentBaseURL = newBaseURL
@@ -63,6 +82,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
             lastRenderedMarkdown = ""
             lastAppliedTheme = nil
             lastAppliedMaxWidth = -1
+            lastScrollFraction = -1
             webView.loadHTMLString(template, baseURL: newBaseURL)
         }
 
@@ -87,13 +107,21 @@ struct MarkdownPreviewView: NSViewRepresentable {
             decisionHandler(.allow)
         }
 
-        func updateContent(_ text: String, kind: FileKind) {
+        func updateContent(_ text: String, kind: FileKind, tabID: UUID) {
+            let tabChanged = (lastTabID != tabID)
+            lastTabID = tabID
             pendingMarkdown = text
             pendingFileKind = kind
             guard isLoaded else { return }
-            if text == lastRenderedMarkdown && kind == lastRenderedKind { return }
+            if !tabChanged && text == lastRenderedMarkdown && kind == lastRenderedKind { return }
 
             debounceWorkItem?.cancel()
+            if tabChanged {
+                lastScrollFraction = -1
+                renderNow(text, kind: kind)
+                webView?.evaluateJavaScript("window.scrollTo(0, 0);", completionHandler: nil)
+                return
+            }
             let item = DispatchWorkItem { [weak self] in
                 self?.renderNow(text, kind: kind)
             }
@@ -1535,8 +1563,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
 
       function buildJSONNodeHTML(key, val, path, depth) {
         const keyHtml = key !== null ? `<span class="tok-prop">"${escapeHtml(String(key))}"</span><span style="color:var(--muted)">: </span>` : "";
-        const copyAttr = `onclick="window.copyTreePath('${escapeHtml(path).replace(/'/g, "\\'")}', this)"`;
-        const copyBtn = `<span class="tree-path-btn" ${copyAttr}>复制路径</span>`;
+        const copyBtn = `<span class="tree-path-btn" data-path="${escapeHtml(path)}" onclick="window.copyTreePath(this)">复制路径</span>`;
 
         if (val !== null && typeof val === "object") {
           const isArr = Array.isArray(val);
@@ -1609,7 +1636,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         ).join("");
         const attrSearch = Array.from(node.attributes || []).map(a => `${a.name}=${a.value}`).join(" ");
         const curPath = `${path}/${tag}`;
-        const copyBtn = `<span class="tree-path-btn" onclick="window.copyTreePath('${escapeHtml(curPath).replace(/'/g, "\\'")}', this)">复制路径</span>`;
+        const copyBtn = `<span class="tree-path-btn" data-path="${escapeHtml(curPath)}" onclick="window.copyTreePath(this)">复制路径</span>`;
 
         const meaningfulChildren = Array.from(node.childNodes).filter(c =>
           c.nodeType === 1 || c.nodeType === 8 || (c.nodeType === 3 && (c.nodeValue || "").trim().length > 0)
@@ -1707,8 +1734,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         });
       };
 
-      window.copyTreePath = function(path, btn) {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
+      window.copyTreePath = function(btn) {
+        const path = btn.getAttribute("data-path") || "";
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.copyText) {
+          window.webkit.messageHandlers.copyText.postMessage(path);
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(path).catch(() => {});
         }
         const old = btn.textContent;

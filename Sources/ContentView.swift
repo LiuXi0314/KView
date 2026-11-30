@@ -322,6 +322,12 @@ struct ContentView: View {
                 for url in urls {
                     state.handleOpen(url: url)
                 }
+            },
+            onFormat: {
+                state.formatCurrentCode()
+            },
+            onFormatSortedJSON: {
+                state.formatCurrentCode(sortKeysOverride: true)
             }
         )
     }
@@ -412,6 +418,7 @@ struct ContentView: View {
 
     private var previewPane: some View {
         MarkdownPreviewView(
+            tabID: state.activeTabID,
             markdown: state.text,
             fileKind: state.currentFileKind,
             theme: state.theme,

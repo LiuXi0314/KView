@@ -442,11 +442,25 @@ final class AppState: ObservableObject {
 
     func formatCurrentCode(sortKeysOverride: Bool? = nil) {
         guard !currentFileKind.isImage else { return }
-        let lang: String
+        var lang: String
         switch currentFileKind {
         case .markdown: lang = "md"
         case .code(let l): lang = l
         case .image: return
+        }
+        // If user pasted JSON or XML into an untitled tab, detect it automatically and enable tree view!
+        if currentFileURL == nil && currentFileKind.isMarkdown {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
+                if let data = trimmed.data(using: .utf8),
+                   (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) != nil {
+                    lang = "json"
+                    tabs[activeTabIndex].fileKind = .code(language: "json")
+                }
+            } else if trimmed.hasPrefix("<") && trimmed.hasSuffix(">") && !trimmed.hasPrefix("<!--") {
+                lang = "xml"
+                tabs[activeTabIndex].fileKind = .code(language: "xml")
+            }
         }
         let shouldSort = sortKeysOverride ?? sortJSONKeysOnFormat
         let result = CodeFormatter.format(text, language: lang, sortJSONKeys: shouldSort)
@@ -616,6 +630,9 @@ final class AppState: ObservableObject {
             tabs.append(newTab)
         }
         activeTabID = newTab.id
+        if newTab.fileKind.isStructuredTree && viewMode == .editorOnly {
+            viewMode = .split
+        }
 
         let parent = url.deletingLastPathComponent()
         if rootFolderURL == nil || !url.path.hasPrefix(rootFolderURL!.path) {
