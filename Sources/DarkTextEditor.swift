@@ -281,8 +281,9 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
-        textView.usesFindBar = true
-        textView.isIncrementalSearchingEnabled = true
+        // Disable built-in NSTextView find bar so ⌘F / ⌘G / ⇧⌘G always route to KView's unified IDE Find & Replace bar
+        textView.usesFindBar = false
+        textView.isIncrementalSearchingEnabled = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -480,22 +481,18 @@ struct DarkTextEditor: NSViewRepresentable {
 
         func scrollToAndSelect(_ range: NSRange) {
             guard let textView = textView,
-                  let scrollView = scrollView,
                   let lm = textView.layoutManager,
                   let tc = textView.textContainer else { return }
             let totalLen = (textView.string as NSString).length
             guard range.location >= 0 && range.location + range.length <= totalLen else { return }
-            textView.setSelectedRange(range)
+            isProgrammaticUpdate = true
             lm.ensureLayout(for: tc)
-            let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            var rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
-            rect.origin.x += textView.textContainerOrigin.x
-            rect.origin.y += textView.textContainerOrigin.y
-            let visibleHeight = scrollView.contentView.bounds.height
-            let targetY = max(0, rect.midY - visibleHeight / 2)
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+            textView.setSelectedRange(range)
+            textView.scrollRangeToVisible(range)
+            textView.centerSelectionInVisibleArea(nil)
+            textView.showFindIndicator(for: range)
             gutterView?.needsDisplay = true
+            isProgrammaticUpdate = false
         }
 
         init(_ parent: DarkTextEditor) {
