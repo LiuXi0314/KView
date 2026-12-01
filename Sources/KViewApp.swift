@@ -104,6 +104,22 @@ struct KViewApp: App {
                     .keyboardShortcut("w", modifiers: [.command, .shift])
             }
 
+            CommandGroup(after: .textEditing) {
+                Divider()
+
+                Button("查找...") { state.openFindBar(showReplace: false) }
+                    .keyboardShortcut("f", modifiers: .command)
+
+                Button("查找与替换...") { state.openFindBar(showReplace: true) }
+                    .keyboardShortcut("f", modifiers: [.command, .option])
+
+                Button("查找下一个") { state.findNext() }
+                    .keyboardShortcut("g", modifiers: .command)
+
+                Button("查找上一个") { state.findPrevious() }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
+
             CommandMenu("视图") {
                 Button("切换左侧目录") {
                     withAnimation(.easeInOut(duration: 0.16)) {

@@ -18,6 +18,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
     let documentBaseURL: URL?
     let scrollFraction: Double
     let maxWidth: Double
+    let findQuery: String
+    let findCurrentIndex: Int
+    let findCaseSensitive: Bool
+    let findJumpRequestID: UUID
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -50,6 +54,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.updateContent(markdown, kind: fileKind, tabID: tabID)
         context.coordinator.updateScroll(scrollFraction)
         context.coordinator.updateMaxWidth(maxWidth)
+        context.coordinator.updateFind(query: findQuery, index: findCurrentIndex, caseSensitive: findCaseSensitive, jumpID: findJumpRequestID)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -175,6 +180,22 @@ struct MarkdownPreviewView: NSViewRepresentable {
             guard isLoaded, let webView = webView else { return }
             lastAppliedTheme = theme
             webView.evaluateJavaScript("window.setTheme('\(theme.rawValue)');", completionHandler: nil)
+        }
+
+        private var lastFindQuery: String = ""
+        private var lastFindIndex: Int = -1
+        private var lastFindCase: Bool = false
+        private var lastFindJumpID: UUID?
+
+        func updateFind(query: String, index: Int, caseSensitive: Bool, jumpID: UUID) {
+            guard isLoaded, let webView = webView else { return }
+            if query == lastFindQuery && index == lastFindIndex && caseSensitive == lastFindCase && jumpID == lastFindJumpID { return }
+            lastFindQuery = query
+            lastFindIndex = index
+            lastFindCase = caseSensitive
+            lastFindJumpID = jumpID
+            let b64 = Data(query.utf8).base64EncodedString()
+            webView.evaluateJavaScript("window.findInPreview('\(b64)', \(index), \(caseSensitive ? "true" : "false"));", completionHandler: nil)
         }
     }
 
@@ -495,7 +516,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         white-space: nowrap;
       }
       .tree-row:hover { background: var(--table-stripe); }
-      .tree-row.match-hit { background: rgba(111, 166, 255, 0.16); }
+      .tree-row.match-hit { background: rgba(230, 184, 64, 0.22); }
+      .tree-row.match-active { background: rgba(242, 143, 51, 0.45); outline: 1px solid rgba(242, 143, 51, 0.85); }
+      mark.preview-hit { background: rgba(230, 184, 64, 0.28); color: inherit; border-radius: 3px; padding: 0 1px; }
+      mark.preview-hit.preview-active { background: rgba(242, 143, 51, 0.62); color: #fff; }
+      .tree-nav-count { font-size: 11px; color: var(--muted); min-width: 38px; text-align: center; }
       .tree-toggle {
         display: inline-block;
         width: 15px;
@@ -1606,7 +1631,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
                 <span class="tree-title">JSON 节点树</span>
                 <button class="tree-btn" onclick="window.setAllTreeNodes(false)">全部展开</button>
                 <button class="tree-btn" onclick="window.setAllTreeNodes(true)">全部收起</button>
-                <input class="tree-search" type="text" placeholder="搜索键名或值..." oninput="window.filterTreeNodes(this.value)" />
+                <input class="tree-search" type="text" placeholder="搜索键名或值..." oninput="window.filterTreeNodes(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();window.stepTreeMatch(event.shiftKey?-1:1);}" />
+                <span class="tree-nav-count" id="tree-match-count"></span>
+                <button class="tree-btn" title="上一个匹配" onclick="window.stepTreeMatch(-1)">↑</button>
+                <button class="tree-btn" title="下一个匹配" onclick="window.stepTreeMatch(1)">↓</button>
               </div>
               <div class="tree-body">${body}</div>
             </div>`;
@@ -1686,7 +1714,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
                 <span class="tree-title">${escapeHtml(lang.toUpperCase())} 节点树</span>
                 <button class="tree-btn" onclick="window.setAllTreeNodes(false)">全部展开</button>
                 <button class="tree-btn" onclick="window.setAllTreeNodes(true)">全部收起</button>
-                <input class="tree-search" type="text" placeholder="搜索标签、属性或值..." oninput="window.filterTreeNodes(this.value)" />
+                <input class="tree-search" type="text" placeholder="搜索标签、属性或值..." oninput="window.filterTreeNodes(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();window.stepTreeMatch(event.shiftKey?-1:1);}" />
+                <span class="tree-nav-count" id="tree-match-count"></span>
+                <button class="tree-btn" title="上一个匹配" onclick="window.stepTreeMatch(-1)">↑</button>
+                <button class="tree-btn" title="下一个匹配" onclick="window.stepTreeMatch(1)">↓</button>
               </div>
               <div class="tree-body">${body}</div>
             </div>`;
@@ -1716,15 +1747,46 @@ struct MarkdownPreviewView: NSViewRepresentable {
         });
       };
 
-      window.filterTreeNodes = function(query) {
-        const q = (query || "").trim().toLowerCase();
+      let treeMatches = [];
+      let treeMatchIdx = 0;
+
+      function focusTreeMatch(idx) {
+        treeMatches.forEach(r => r.classList.remove("match-active"));
+        const countEl = document.getElementById("tree-match-count");
+        if (treeMatches.length === 0) {
+          if (countEl) countEl.textContent = "";
+          return;
+        }
+        treeMatchIdx = ((idx % treeMatches.length) + treeMatches.length) % treeMatches.length;
+        const active = treeMatches[treeMatchIdx];
+        active.classList.add("match-active");
+        active.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (countEl) countEl.textContent = `${treeMatchIdx + 1}/${treeMatches.length}`;
+      }
+
+      window.stepTreeMatch = function(delta) {
+        if (treeMatches.length === 0) return;
+        focusTreeMatch(treeMatchIdx + delta);
+      };
+
+      window.filterTreeNodes = function(query, targetIdx, caseSensitive) {
+        const rawQ = (query || "").trim();
+        const q = caseSensitive ? rawQ : rawQ.toLowerCase();
         const rows = document.querySelectorAll(".tree-row[data-search]");
-        rows.forEach(r => r.classList.remove("match-hit"));
-        if (!q) return;
+        rows.forEach(r => { r.classList.remove("match-hit"); r.classList.remove("match-active"); });
+        treeMatches = [];
+        treeMatchIdx = 0;
+        const countEl = document.getElementById("tree-match-count");
+        if (!q) {
+          if (countEl) countEl.textContent = "";
+          return;
+        }
         rows.forEach(r => {
-          const hay = (r.getAttribute("data-search") || "").toLowerCase();
+          const hayRaw = r.getAttribute("data-search") || "";
+          const hay = caseSensitive ? hayRaw : hayRaw.toLowerCase();
           if (hay.includes(q)) {
             r.classList.add("match-hit");
+            treeMatches.push(r);
             let p = r.parentElement;
             while (p) {
               if (p.classList && p.classList.contains("tree-node")) p.classList.remove("collapsed");
@@ -1732,6 +1794,81 @@ struct MarkdownPreviewView: NSViewRepresentable {
             }
           }
         });
+        if (treeMatches.length > 0) {
+          focusTreeMatch(typeof targetIdx === "number" ? targetIdx : 0);
+        } else if (countEl) {
+          countEl.textContent = "0/0";
+        }
+      };
+
+      function clearPreviewMarks() {
+        document.querySelectorAll("mark.preview-hit").forEach(m => {
+          const parent = m.parentNode;
+          if (parent) {
+            parent.replaceChild(document.createTextNode(m.textContent || ""), m);
+            parent.normalize();
+          }
+        });
+      }
+
+      window.findInPreview = function(base64Query, targetIdx, caseSensitive) {
+        let query = "";
+        try {
+          if (base64Query) {
+            const bin = atob(base64Query);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            query = new TextDecoder("utf-8").decode(bytes);
+          }
+        } catch (_) {}
+
+        if (document.querySelector(".tree-shell")) {
+          const input = document.querySelector(".tree-search");
+          if (input && input.value !== query) input.value = query;
+          window.filterTreeNodes(query, targetIdx, caseSensitive);
+          return;
+        }
+
+        clearPreviewMarks();
+        if (!query) return;
+        const root = document.getElementById("content");
+        if (!root) return;
+        const needle = caseSensitive ? query : query.toLowerCase();
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        const textNodes = [];
+        let node;
+        while ((node = walker.nextNode())) {
+          if (!node.nodeValue) continue;
+          const tag = node.parentElement ? node.parentElement.tagName : "";
+          if (tag === "SCRIPT" || tag === "STYLE") continue;
+          textNodes.push(node);
+        }
+        const marks = [];
+        for (const tn of textNodes) {
+          const val = tn.nodeValue;
+          const hay = caseSensitive ? val : val.toLowerCase();
+          if (!hay.includes(needle)) continue;
+          const frag = document.createDocumentFragment();
+          let last = 0;
+          let pos = hay.indexOf(needle, 0);
+          while (pos !== -1) {
+            if (pos > last) frag.appendChild(document.createTextNode(val.slice(last, pos)));
+            const mk = document.createElement("mark");
+            mk.className = "preview-hit";
+            mk.textContent = val.slice(pos, pos + query.length);
+            frag.appendChild(mk);
+            marks.push(mk);
+            last = pos + query.length;
+            pos = hay.indexOf(needle, last);
+          }
+          if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
+          tn.parentNode.replaceChild(frag, tn);
+        }
+        if (marks.length > 0) {
+          const idx = ((targetIdx % marks.length) + marks.length) % marks.length;
+          marks[idx].classList.add("preview-active");
+          marks[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+        }
       };
 
       window.copyTreePath = function(btn) {

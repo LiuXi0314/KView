@@ -184,6 +184,22 @@ final class AppState: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var collapsedFolders: Set<URL> = []
     @Published var isWidthPopoverPresented: Bool = false
+    @Published var isFindBarVisible: Bool = false
+    @Published var isReplaceVisible: Bool = false
+    @Published var findQuery: String = "" {
+        didSet { recomputeFindMatches(resetIndex: true) }
+    }
+    @Published var replaceQuery: String = ""
+    @Published var findCaseSensitive: Bool = false {
+        didSet { recomputeFindMatches(resetIndex: true) }
+    }
+    @Published var findUseRegex: Bool = false {
+        didSet { recomputeFindMatches(resetIndex: true) }
+    }
+    @Published var findMatchRanges: [NSRange] = []
+    @Published var findCurrentIndex: Int = 0
+    @Published var findJumpRequestID: UUID = UUID()
+    @Published var findFocusRequestID: UUID = UUID()
     @Published var sortJSONKeysOnFormat: Bool = false {
         didSet { UserDefaults.standard.set(sortJSONKeysOnFormat, forKey: "kview.sortJSONKeysOnFormat") }
     }
@@ -294,6 +310,9 @@ final class AppState: ObservableObject {
     func selectTab(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         activeTabID = id
+        if isFindBarVisible {
+            recomputeFindMatches(resetIndex: true)
+        }
     }
 
     func selectNextTab() {
@@ -502,6 +521,139 @@ final class AppState: ObservableObject {
         guard newValue != tabs[idx].text else { return }
         tabs[idx].text = newValue
         tabs[idx].isDirty = true
+        if isFindBarVisible {
+            recomputeFindMatches(resetIndex: false)
+        }
+    }
+
+    // MARK: - IDE Find & Replace
+
+    var activeFindRange: NSRange? {
+        guard isFindBarVisible, !findMatchRanges.isEmpty else { return nil }
+        let safeIdx = min(max(findCurrentIndex, 0), findMatchRanges.count - 1)
+        return findMatchRanges[safeIdx]
+    }
+
+    func openFindBar(showReplace: Bool = false) {
+        guard !currentFileKind.isImage else { return }
+        isFindBarVisible = true
+        if showReplace { isReplaceVisible = true }
+        findFocusRequestID = UUID()
+        recomputeFindMatches(resetIndex: false)
+    }
+
+    func closeFindBar() {
+        isFindBarVisible = false
+        findMatchRanges = []
+        findCurrentIndex = 0
+    }
+
+    func recomputeFindMatches(resetIndex: Bool) {
+        guard isFindBarVisible, !findQuery.isEmpty, !currentFileKind.isImage else {
+            findMatchRanges = []
+            findCurrentIndex = 0
+            return
+        }
+        let source = text
+        let nsSource = source as NSString
+        let fullRange = NSRange(location: 0, length: nsSource.length)
+        var matches: [NSRange] = []
+
+        if findUseRegex {
+            let opts: NSRegularExpression.Options = findCaseSensitive ? [] : [.caseInsensitive]
+            if let regex = try? NSRegularExpression(pattern: findQuery, options: opts) {
+                regex.enumerateMatches(in: source, options: [], range: fullRange) { m, _, stop in
+                    if let r = m?.range, r.length > 0 {
+                        matches.append(r)
+                        if matches.count >= 5000 { stop.pointee = true }
+                    }
+                }
+            }
+        } else {
+            let opts: NSString.CompareOptions = findCaseSensitive ? [] : [.caseInsensitive]
+            var searchRange = fullRange
+            while searchRange.location < nsSource.length && matches.count < 5000 {
+                let found = nsSource.range(of: findQuery, options: opts, range: searchRange)
+                if found.location == NSNotFound || found.length == 0 { break }
+                matches.append(found)
+                let nextLoc = found.location + found.length
+                searchRange = NSRange(location: nextLoc, length: nsSource.length - nextLoc)
+            }
+        }
+
+        findMatchRanges = matches
+        if matches.isEmpty {
+            findCurrentIndex = 0
+        } else if resetIndex {
+            findCurrentIndex = 0
+            findJumpRequestID = UUID()
+        } else {
+            findCurrentIndex = min(findCurrentIndex, matches.count - 1)
+        }
+    }
+
+    func findNext() {
+        if !isFindBarVisible { openFindBar(showReplace: false); return }
+        guard !findMatchRanges.isEmpty else { return }
+        findCurrentIndex = (findCurrentIndex + 1) % findMatchRanges.count
+        findJumpRequestID = UUID()
+    }
+
+    func findPrevious() {
+        if !isFindBarVisible { openFindBar(showReplace: false); return }
+        guard !findMatchRanges.isEmpty else { return }
+        findCurrentIndex = (findCurrentIndex - 1 + findMatchRanges.count) % findMatchRanges.count
+        findJumpRequestID = UUID()
+    }
+
+    func replaceCurrentMatch() {
+        guard let range = activeFindRange else { return }
+        let nsText = text as NSString
+        guard range.location + range.length <= nsText.length else { return }
+        let replacement: String
+        if findUseRegex {
+            let opts: NSRegularExpression.Options = findCaseSensitive ? [] : [.caseInsensitive]
+            if let regex = try? NSRegularExpression(pattern: findQuery, options: opts) {
+                let matchedStr = nsText.substring(with: range)
+                replacement = regex.stringByReplacingMatches(in: matchedStr, options: [], range: NSRange(location: 0, length: (matchedStr as NSString).length), withTemplate: replaceQuery)
+            } else {
+                replacement = replaceQuery
+            }
+        } else {
+            replacement = replaceQuery
+        }
+        let updated = nsText.replacingCharacters(in: range, with: replacement)
+        let idx = activeTabIndex
+        tabs[idx].text = updated
+        tabs[idx].isDirty = true
+        recomputeFindMatches(resetIndex: false)
+        if !findMatchRanges.isEmpty {
+            findJumpRequestID = UUID()
+        }
+        showToast("已替换 1 处")
+    }
+
+    func replaceAllMatches() {
+        guard !findMatchRanges.isEmpty else { return }
+        let count = findMatchRanges.count
+        let updated: String
+        if findUseRegex {
+            let opts: NSRegularExpression.Options = findCaseSensitive ? [] : [.caseInsensitive]
+            guard let regex = try? NSRegularExpression(pattern: findQuery, options: opts) else { return }
+            let fullRange = NSRange(location: 0, length: (text as NSString).length)
+            updated = regex.stringByReplacingMatches(in: text, options: [], range: fullRange, withTemplate: replaceQuery)
+        } else {
+            let mutable = NSMutableString(string: text)
+            for range in findMatchRanges.reversed() {
+                mutable.replaceCharacters(in: range, with: replaceQuery)
+            }
+            updated = mutable as String
+        }
+        let idx = activeTabIndex
+        tabs[idx].text = updated
+        tabs[idx].isDirty = true
+        recomputeFindMatches(resetIndex: true)
+        showToast("已批量替换 \(count) 处")
     }
 
     func triggerFormat(_ action: EditorFormatAction) {

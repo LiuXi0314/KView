@@ -40,7 +40,6 @@ final class LineNumberGutterView: NSView {
         NSRect(x: bounds.width - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
 
         guard let textView = textView,
-              let scrollView = scrollView,
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return }
 
@@ -248,6 +247,9 @@ struct DarkTextEditor: NSViewRepresentable {
     var theme: AppTheme
     var formatAction: EditorFormatAction?
     var formatRequestID: UUID
+    var findMatchRanges: [NSRange]
+    var findActiveRange: NSRange?
+    var findJumpRequestID: UUID
     var onScroll: (Double) -> Void
     var onFileDrop: ([URL]) -> Void
     var onFormat: () -> Void
@@ -371,6 +373,9 @@ struct DarkTextEditor: NSViewRepresentable {
             context.coordinator.gutterView?.theme = theme
         }
 
+        let findChanged = (context.coordinator.lastFindRanges != findMatchRanges) || (context.coordinator.lastFindActiveRange != findActiveRange)
+        let jumpRequested = (context.coordinator.lastFindJumpID != findJumpRequestID)
+
         if tabChanged {
             context.coordinator.isProgrammaticUpdate = true
             textView.string = text
@@ -378,6 +383,7 @@ struct DarkTextEditor: NSViewRepresentable {
             textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
             if let ts = textView.textStorage {
                 SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
+                context.coordinator.applyFindHighlights(to: ts, matches: findMatchRanges, active: findActiveRange, theme: theme)
             }
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             scrollView.contentView.scroll(to: .zero)
@@ -403,25 +409,34 @@ struct DarkTextEditor: NSViewRepresentable {
             textView.typingAttributes = SyntaxHighlighter.defaultTypingAttributes(theme: theme)
             if let ts = textView.textStorage {
                 SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
+                context.coordinator.applyFindHighlights(to: ts, matches: findMatchRanges, active: findActiveRange, theme: theme)
             }
             let safeLoc = min(selected.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: safeLoc, length: 0))
             context.coordinator.updateGutterWidth()
             context.coordinator.gutterView?.needsDisplay = true
             context.coordinator.isProgrammaticUpdate = false
-        } else if kindChanged || themeChanged {
+        } else if kindChanged || themeChanged || findChanged {
             let selected = textView.selectedRange()
             if let ts = textView.textStorage {
                 SyntaxHighlighter.apply(to: ts, fileKind: fileKind, theme: theme)
+                context.coordinator.applyFindHighlights(to: ts, matches: findMatchRanges, active: findActiveRange, theme: theme)
             }
             let maxLoc = (textView.string as NSString).length
             textView.setSelectedRange(NSRange(location: min(selected.location, maxLoc), length: min(selected.length, max(0, maxLoc - selected.location))))
             context.coordinator.gutterView?.needsDisplay = true
         }
 
+        if jumpRequested, let active = findActiveRange {
+            context.coordinator.scrollToAndSelect(active)
+        }
+
         context.coordinator.lastTabID = tabID
         context.coordinator.lastFileKind = fileKind
         context.coordinator.lastTheme = theme
+        context.coordinator.lastFindRanges = findMatchRanges
+        context.coordinator.lastFindActiveRange = findActiveRange
+        context.coordinator.lastFindJumpID = findJumpRequestID
 
         if let action = formatAction, context.coordinator.lastFormatID != formatRequestID {
             context.coordinator.lastFormatID = formatRequestID
@@ -438,8 +453,50 @@ struct DarkTextEditor: NSViewRepresentable {
         var lastTabID: UUID?
         var lastFileKind: FileKind?
         var lastTheme: AppTheme?
+        var lastFindRanges: [NSRange] = []
+        var lastFindActiveRange: NSRange?
+        var lastFindJumpID: UUID?
         var isProgrammaticUpdate = false
         private var highlightWorkItem: DispatchWorkItem?
+
+        func applyFindHighlights(to storage: NSTextStorage, matches: [NSRange], active: NSRange?, theme: AppTheme) {
+            let totalLen = storage.length
+            guard totalLen > 0 else { return }
+            let matchBg = theme.isDark
+                ? NSColor(red: 0.90, green: 0.72, blue: 0.25, alpha: 0.24)
+                : NSColor(red: 0.98, green: 0.80, blue: 0.20, alpha: 0.35)
+            let activeBg = theme.isDark
+                ? NSColor(red: 0.95, green: 0.56, blue: 0.20, alpha: 0.58)
+                : NSColor(red: 0.96, green: 0.52, blue: 0.14, alpha: 0.52)
+            storage.beginEditing()
+            for r in matches where r.location >= 0 && r.location + r.length <= totalLen {
+                storage.addAttribute(.backgroundColor, value: matchBg, range: r)
+            }
+            if let a = active, a.location >= 0 && a.location + a.length <= totalLen {
+                storage.addAttribute(.backgroundColor, value: activeBg, range: a)
+            }
+            storage.endEditing()
+        }
+
+        func scrollToAndSelect(_ range: NSRange) {
+            guard let textView = textView,
+                  let scrollView = scrollView,
+                  let lm = textView.layoutManager,
+                  let tc = textView.textContainer else { return }
+            let totalLen = (textView.string as NSString).length
+            guard range.location >= 0 && range.location + range.length <= totalLen else { return }
+            textView.setSelectedRange(range)
+            lm.ensureLayout(for: tc)
+            let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            var rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
+            rect.origin.x += textView.textContainerOrigin.x
+            rect.origin.y += textView.textContainerOrigin.y
+            let visibleHeight = scrollView.contentView.bounds.height
+            let targetY = max(0, rect.midY - visibleHeight / 2)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            gutterView?.needsDisplay = true
+        }
 
         init(_ parent: DarkTextEditor) {
             self.parent = parent

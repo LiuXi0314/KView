@@ -210,6 +210,18 @@ struct ContentView: View {
 
                     if !state.currentFileKind.isImage {
                         Button {
+                            state.openFindBar(showReplace: false)
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(state.isFindBarVisible ? p.accent : p.textSecondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("查找与替换 (⌘F / ⌥⌘F)")
+
+                        Button {
                             state.formatCurrentCode()
                         } label: {
                             Image(systemName: "wand.and.stars")
@@ -336,8 +348,21 @@ struct ContentView: View {
 
     // MARK: - Workspace Area
 
-    @ViewBuilder
     private var workspaceArea: some View {
+        ZStack(alignment: .topTrailing) {
+            workspaceContent
+
+            if state.isFindBarVisible && !state.currentFileKind.isImage {
+                FindReplaceBarView(state: state)
+                    .padding(.top, 10)
+                    .padding(.trailing, 14)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var workspaceContent: some View {
         if state.currentFileKind.isImage, let url = state.currentFileURL {
             ImagePreviewView(url: url, state: state)
         } else if state.currentFileKind.isCode && !state.currentFileKind.isStructuredTree {
@@ -370,6 +395,9 @@ struct ContentView: View {
             theme: state.theme,
             formatAction: state.pendingFormatAction,
             formatRequestID: state.formatRequestID,
+            findMatchRanges: state.isFindBarVisible ? state.findMatchRanges : [],
+            findActiveRange: state.activeFindRange,
+            findJumpRequestID: state.findJumpRequestID,
             onScroll: { fraction in
                 state.scrollFraction = fraction
             },
@@ -479,7 +507,11 @@ struct ContentView: View {
             theme: state.theme,
             documentBaseURL: state.currentFileURL?.deletingLastPathComponent(),
             scrollFraction: state.scrollFraction,
-            maxWidth: state.effectivePreviewMaxWidth
+            maxWidth: state.effectivePreviewMaxWidth,
+            findQuery: state.isFindBarVisible ? state.findQuery : "",
+            findCurrentIndex: state.findCurrentIndex,
+            findCaseSensitive: state.findCaseSensitive,
+            findJumpRequestID: state.findJumpRequestID
         )
     }
 
