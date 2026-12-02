@@ -35,18 +35,6 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("打开文件夹 (⇧⌘O)")
-
-                if state.rootFolderURL != nil {
-                    Button {
-                        state.refreshSidebar()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.textMuted)
-                    }
-                    .buttonStyle(.plain)
-                    .help("刷新目录")
-                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -155,6 +143,14 @@ private struct SidebarNodeRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    Button("复制") { state.copyFileToClipboard(node.url) }
+                    Button("复制路径") { state.copyFilePath(node.url) }
+                    Button("复制相对路径") { state.copyRelativePath(node.url) }
+                    Button("复制文件夹名") { state.copyFileName(node.url) }
+                    Divider()
+                    Button("在 Finder 中显示") { state.revealInFinder(node.url) }
+                }
 
                 if isExpanded, let children = node.children {
                     ForEach(children) { child in
@@ -188,6 +184,14 @@ private struct SidebarNodeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button("复制") { state.copyFileToClipboard(node.url) }
+                Button("复制路径") { state.copyFilePath(node.url) }
+                Button("复制相对路径") { state.copyRelativePath(node.url) }
+                Button("复制文件名") { state.copyFileName(node.url) }
+                Divider()
+                Button("在 Finder 中显示") { state.revealInFinder(node.url) }
+            }
         }
     }
 }

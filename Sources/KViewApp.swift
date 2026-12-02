@@ -164,6 +164,17 @@ struct KViewApp: App {
 
                 Button("切换满宽预览") { state.toggleFullPreviewWidth() }
                     .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                Button("放大预览") { state.zoomInPreview() }
+                    .keyboardShortcut("=", modifiers: .command)
+
+                Button("缩小预览") { state.zoomOutPreview() }
+                    .keyboardShortcut("-", modifiers: .command)
+
+                Button("重置预览缩放 (100%)") { state.resetPreviewZoom() }
+                    .keyboardShortcut("0", modifiers: [.command, .option])
             }
 
             CommandMenu("格式") {

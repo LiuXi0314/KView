@@ -25,6 +25,7 @@ swiftc \
     -framework WebKit \
     -framework UniformTypeIdentifiers \
     -framework Combine \
+    -framework CoreServices \
     "$PROJECT_DIR"/Sources/*.swift \
     -o "$MACOS_DIR/$APP_NAME"
 

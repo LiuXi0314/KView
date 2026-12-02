@@ -174,7 +174,7 @@ struct ImagePreviewView: View {
                     p.previewBg
 
                     if isSVG {
-                        SVGImageWebView(url: url, zoom: state.imageFitToWindow ? 1.0 : state.imageZoom, isDark: state.theme.isDark)
+                        SVGImageWebView(url: url, zoom: state.imageFitToWindow ? 1.0 : state.imageZoom, isDark: state.theme.isDark, reloadVersion: state.activeTab.reloadVersion)
                     } else if let img = cachedEntry?.image {
                         if state.imageFitToWindow {
                             Image(nsImage: img)
@@ -217,6 +217,7 @@ private struct SVGImageWebView: NSViewRepresentable {
     let url: URL
     let zoom: Double
     let isDark: Bool
+    let reloadVersion: Int
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -225,23 +226,25 @@ private struct SVGImageWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let webView = WKWebView(frame: .zero)
         webView.setValue(false, forKey: "drawsBackground")
-        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark)
+        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark, reloadVersion: reloadVersion)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark)
+        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark, reloadVersion: reloadVersion)
     }
 
     final class Coordinator {
         private var lastURL: URL?
         private var lastZoom: Double = -1
         private var lastIsDark: Bool?
+        private var lastReloadVersion: Int = -1
 
-        func loadIfNeeded(into webView: WKWebView, url: URL, zoom: Double, isDark: Bool) {
+        func loadIfNeeded(into webView: WKWebView, url: URL, zoom: Double, isDark: Bool, reloadVersion: Int) {
             let bg = isDark ? "#262A32" : "#FCFCFE"
-            if lastURL != url {
+            if lastURL != url || lastReloadVersion != reloadVersion {
                 lastURL = url
+                lastReloadVersion = reloadVersion
                 lastZoom = zoom
                 lastIsDark = isDark
                 let svgContent = (try? String(contentsOf: url, encoding: .utf8)) ?? ""

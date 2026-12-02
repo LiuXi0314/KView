@@ -10,6 +10,27 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class ZoomablePreviewWebView: WKWebView {
+    var onZoomStep: ((Double) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) && abs(event.scrollingDeltaY) > 0.1 {
+            let step: Double = event.scrollingDeltaY > 0 ? 0.08 : -0.08
+            onZoomStep?(step)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        if abs(event.magnification) > 0.002 {
+            onZoomStep?(Double(event.magnification))
+            return
+        }
+        super.magnify(with: event)
+    }
+}
+
 struct MarkdownPreviewView: NSViewRepresentable {
     let tabID: UUID
     let markdown: String
@@ -18,10 +39,12 @@ struct MarkdownPreviewView: NSViewRepresentable {
     let documentBaseURL: URL?
     let scrollFraction: Double
     let maxWidth: Double
+    let previewZoom: Double
     let findQuery: String
     let findCurrentIndex: Int
     let findCaseSensitive: Bool
     let findJumpRequestID: UUID
+    var onZoomStep: ((Double) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -33,9 +56,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         config.userContentController.add(WeakScriptMessageHandler(context.coordinator), name: "copyText")
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = ZoomablePreviewWebView(frame: .zero, configuration: config)
+        webView.onZoomStep = onZoomStep
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
+        webView.pageZoom = CGFloat(previewZoom)
 
         context.coordinator.webView = webView
         context.coordinator.lastTabID = tabID
@@ -43,17 +68,22 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.pendingFileKind = fileKind
         context.coordinator.pendingTheme = theme
         context.coordinator.pendingMaxWidth = maxWidth
+        context.coordinator.lastAppliedZoom = previewZoom
         context.coordinator.currentBaseURL = documentBaseURL
-        webView.loadHTMLString(Self.htmlTemplate, baseURL: documentBaseURL)
+        webView.loadHTMLString(Self.resolvedHTMLTemplate, baseURL: documentBaseURL)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.htmlTemplate)
+        if let zoomWebView = webView as? ZoomablePreviewWebView {
+            zoomWebView.onZoomStep = onZoomStep
+        }
+        context.coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.resolvedHTMLTemplate)
         context.coordinator.updateTheme(theme)
         context.coordinator.updateContent(markdown, kind: fileKind, tabID: tabID)
         context.coordinator.updateScroll(scrollFraction)
         context.coordinator.updateMaxWidth(maxWidth)
+        context.coordinator.updateZoom(previewZoom)
         context.coordinator.updateFind(query: findQuery, index: findCurrentIndex, caseSensitive: findCaseSensitive, jumpID: findJumpRequestID)
     }
 
@@ -182,6 +212,15 @@ struct MarkdownPreviewView: NSViewRepresentable {
             webView.evaluateJavaScript("window.setTheme('\(theme.rawValue)');", completionHandler: nil)
         }
 
+        var lastAppliedZoom: Double = -1
+
+        func updateZoom(_ zoom: Double) {
+            guard let webView = webView else { return }
+            if abs(zoom - lastAppliedZoom) < 0.005 { return }
+            lastAppliedZoom = zoom
+            webView.pageZoom = CGFloat(zoom)
+        }
+
         private var lastFindQuery: String = ""
         private var lastFindIndex: Int = -1
         private var lastFindCase: Bool = false
@@ -198,6 +237,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
             webView.evaluateJavaScript("window.findInPreview('\(b64)', \(index), \(caseSensitive ? "true" : "false"));", completionHandler: nil)
         }
     }
+
+    private static let resolvedHTMLTemplate: String = htmlTemplate.replacingOccurrences(
+        of: "__DIAGRAM_RENDERERS_SCRIPT__",
+        with: DiagramRenderers.script
+    )
 
     private static let htmlTemplate: String = #"""
     <!DOCTYPE html>
@@ -363,14 +407,48 @@ struct MarkdownPreviewView: NSViewRepresentable {
         color: var(--muted);
       }
       .code-file-body {
+        position: relative;
         overflow-x: auto;
         padding: 12px 0;
         font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
         font-size: 13px;
         line-height: 1.65;
       }
-      .code-line { display: flex; padding: 0 16px 0 0; }
+      .code-line { display: flex; align-items: baseline; padding: 0 16px 0 0; }
       .code-line:hover { background: var(--table-stripe); }
+      .code-line.code-has-pair { cursor: pointer; }
+      .code-line.code-pair-head, .code-line.code-pair-tail {
+        background: rgba(111, 166, 255, 0.16);
+        box-shadow: inset 2px 0 0 var(--accent);
+      }
+      html[data-theme="light"] .code-line.code-pair-head,
+      html[data-theme="light"] .code-line.code-pair-tail {
+        background: rgba(37, 99, 235, 0.10);
+      }
+      .code-pair-guide {
+        position: absolute;
+        width: 0;
+        border-left: 1.5px dashed var(--accent);
+        pointer-events: none;
+        z-index: 2;
+      }
+      .pair-jump-pill {
+        display: inline-flex;
+        align-items: center;
+        margin-left: 10px;
+        padding: 0 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        line-height: 1.55;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+        background: rgba(111, 166, 255, 0.18);
+        color: var(--accent);
+        border: 1px solid rgba(111, 166, 255, 0.42);
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+      }
+      .pair-jump-pill:hover { background: rgba(111, 166, 255, 0.30); }
       .line-num {
         width: 52px; min-width: 52px; padding-right: 14px;
         text-align: right; color: var(--muted); opacity: 0.65; user-select: none;
@@ -380,10 +458,20 @@ struct MarkdownPreviewView: NSViewRepresentable {
         background: var(--uml-bg);
         border: 1px solid var(--border);
         border-radius: 12px;
-        padding: 18px;
+        padding: 12px 16px 18px;
         margin: 1.2em 0;
-        overflow-x: auto;
         text-align: center;
+      }
+      .uml-box-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+        min-height: 22px;
+      }
+      .uml-svg-stage {
+        overflow: auto;
+        max-width: 100%;
       }
       .uml-box svg {
         max-width: 100%;
@@ -396,9 +484,38 @@ struct MarkdownPreviewView: NSViewRepresentable {
         font-family: "SF Mono", Menlo, monospace;
         font-size: 10.5px;
         color: var(--muted);
-        margin-bottom: 10px;
         letter-spacing: 0.04em;
       }
+      .uml-zoom-bar {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        opacity: 0.55;
+        transition: opacity 0.14s ease;
+      }
+      .uml-box:hover .uml-zoom-bar { opacity: 1; }
+      .uml-zbtn {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 1px 6px;
+        font-size: 11px;
+        line-height: 1.5;
+        cursor: pointer;
+        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      .uml-zbtn:hover { border-color: var(--accent); color: var(--accent); }
+      .uml-zval {
+        font-family: "SF Mono", Menlo, monospace;
+        font-size: 10.5px;
+        color: var(--muted);
+        min-width: 34px;
+        text-align: center;
+        cursor: pointer;
+        user-select: none;
+      }
+      .uml-zval:hover { color: var(--accent); }
       html[data-theme="light"] .uml-box svg rect[fill="#1C1F2B"],
       html[data-theme="light"] .uml-box svg rect[fill="#1B1D26"],
       html[data-theme="light"] .uml-box svg rect[fill="#1E212E"],
@@ -503,9 +620,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         margin-left: 18px;
         padding-left: 12px;
         border-left: 1px dashed var(--border);
+        transition: border-color 0.12s ease;
       }
       .tree-node.collapsed > .tree-children { display: none; }
       .tree-node.collapsed > .tree-row .tree-ellipsis { display: inline; }
+      .tree-node.collapsed > .tree-row > .tree-count { display: none; }
       .tree-node:not(.collapsed) > .tree-row .tree-ellipsis { display: none; }
       .tree-row {
         display: flex;
@@ -516,6 +635,27 @@ struct MarkdownPreviewView: NSViewRepresentable {
         white-space: nowrap;
       }
       .tree-row:hover { background: var(--table-stripe); }
+      .tree-row.tree-head, .tree-row.tree-tail { cursor: pointer; }
+      .tree-node.pair-active > .tree-row.tree-head,
+      .tree-node.pair-active > .tree-children > .tree-row.tree-tail {
+        background: rgba(111, 166, 255, 0.17);
+        box-shadow: inset 2px 0 0 var(--accent);
+      }
+      html[data-theme="light"] .tree-node.pair-active > .tree-row.tree-head,
+      html[data-theme="light"] .tree-node.pair-active > .tree-children > .tree-row.tree-tail {
+        background: rgba(37, 99, 235, 0.10);
+      }
+      .tree-node.pair-active > .tree-row.tree-head .tree-brace,
+      .tree-node.pair-active > .tree-children > .tree-row.tree-tail .tree-brace {
+        color: var(--accent);
+        font-weight: 700;
+      }
+      .tree-node.pair-active > .tree-children {
+        border-left: 1.5px dashed var(--accent);
+      }
+      .tree-node:not(.pair-active) > .tree-children > .tree-row.tree-tail .pair-jump-pill {
+        display: none;
+      }
       .tree-row.match-hit { background: rgba(230, 184, 64, 0.22); }
       .tree-row.match-active { background: rgba(242, 143, 51, 0.45); outline: 1px solid rgba(242, 143, 51, 0.85); }
       mark.preview-hit { background: rgba(230, 184, 64, 0.28); color: inherit; border-radius: 3px; padding: 0 1px; }
@@ -658,21 +798,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         return code.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)]);
       }
 
-      // ===== Offline Diagram Router: Mermaid Flowchart + Mermaid UML + PlantUML =====
-      function detectDiagramKind(lang, rawCode) {
-        const l = (lang || "").toLowerCase().trim();
-        if (["mermaid", "mermaiduml", "mermaid-uml"].includes(l)) {
-          if (/^\s*(?:graph|flowchart)\b/m.test(rawCode)) return { type: "flowchart", badge: "MERMAID FLOWCHART" };
-          if (/^\s*classDiagram\b/m.test(rawCode)) return { type: "uml", badge: "MERMAID UML" };
-        }
-        if (["plantuml", "puml", "uml", "classdiagram", "class-diagram"].includes(l)) {
-          return { type: "uml", badge: "PLANTUML" };
-        }
-        if (/^\s*@startuml\b/m.test(rawCode)) return { type: "uml", badge: "PLANTUML" };
-        if (/^\s*classDiagram\b/m.test(rawCode)) return { type: "uml", badge: "MERMAID UML" };
-        if (/^\s*(?:graph|flowchart)\s+(?:TB|TD|LR|RL|BT)\b/m.test(rawCode)) return { type: "flowchart", badge: "MERMAID FLOWCHART" };
-        return null;
-      }
+      __DIAGRAM_RENDERERS_SCRIPT__
 
       // ===== 1. Offline Mermaid Flowchart Renderer (graph / flowchart + subgraph) =====
       function renderMermaidFlowchart(rawCode, badgeLabel) {
@@ -991,7 +1117,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
 
         svgParts.push(`</svg>`);
-        return `<div class="uml-box"><div class="uml-badge">${escapeHtml(badgeLabel || "MERMAID FLOWCHART")}</div>${svgParts.join("")}</div>`;
+        return wrapDiagramBox(badgeLabel || "MERMAID FLOWCHART", svgParts.join(""));
       }
 
       // ===== 2. Offline Mermaid UML & PlantUML Class Diagram Renderer =====
@@ -1424,7 +1550,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
 
         svgParts.push(`</svg>`);
-        return `<div class="uml-box"><div class="uml-badge">${escapeHtml(dialectLabel || "UML CLASS DIAGRAM")}</div>${svgParts.join("")}</div>`;
+        return wrapDiagramBox(dialectLabel || "UML CLASS DIAGRAM", svgParts.join(""));
       }
 
       function parseInline(text) {
@@ -1445,6 +1571,426 @@ struct MarkdownPreviewView: NSViewRepresentable {
         s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
         s = s.replace(/\u0001CODE(\d+)\u0001/g, (_, idx) => codeSpans[Number(idx)]);
         return s;
+      }
+
+      // ===== 3. Offline PlantUML Activity Diagram Renderer (with Swimlanes & Branches) =====
+      function renderPlantUMLActivityDiagram(rawCode, badgeLabel) {
+        const rawLines = rawCode.replace(/\r\n/g, "\n").split("\n");
+        const lanes = [];
+        const laneIndex = new Map();
+        let currentLane = null;
+
+        function ensureLane(name) {
+          const clean = name.trim();
+          if (!laneIndex.has(clean)) {
+            laneIndex.set(clean, lanes.length);
+            lanes.push(clean);
+          }
+          return laneIndex.get(clean);
+        }
+
+        // Parse into AST
+        const rootItems = [];
+        const stack = [{ kind: "root", items: rootItems }];
+        let pendingAction = null;
+
+        function currentItems() {
+          return stack[stack.length - 1].items;
+        }
+
+        for (let idx = 0; idx < rawLines.length; idx++) {
+          const line = rawLines[idx].trim();
+          if (pendingAction !== null) {
+            const endMatch = line.match(/^(.*?)[;；]$/);
+            if (endMatch) {
+              if (endMatch[1].trim()) pendingAction.lines.push(endMatch[1].trim());
+              currentItems().push(pendingAction);
+              pendingAction = null;
+            } else if (line) {
+              pendingAction.lines.push(line);
+            }
+            continue;
+          }
+
+          if (!line || /^@(start|end)uml\b/i.test(line) || /^(?:skinparam|title|header|footer|caption|legend|endlegend|pragma|scale|note|end\s+note)\b/i.test(line) || line.startsWith("'") || line.startsWith("%%")) {
+            continue;
+          }
+
+          const laneMatch = line.match(/^\|(?:#[^|]+\|)?([^|]+)\|$/);
+          if (laneMatch) {
+            currentLane = ensureLane(laneMatch[1]);
+            continue;
+          }
+
+          if (/^start$/i.test(line)) {
+            currentItems().push({ kind: "start", lane: currentLane ?? 0 });
+            continue;
+          }
+          if (/^stop$/i.test(line)) {
+            currentItems().push({ kind: "stop", lane: currentLane ?? 0 });
+            continue;
+          }
+          if (/^(?:end|kill|detach)$/i.test(line)) {
+            currentItems().push({ kind: "end", lane: currentLane ?? 0 });
+            continue;
+          }
+
+          const ifMatch = line.match(/^if\s*[\(（](.+?)[\)）]\s*then(?:\s*[\(（](.+?)[\)）])?\s*$/i);
+          if (ifMatch) {
+            const branch = { label: (ifMatch[2] || "是").trim(), items: [] };
+            const ifNode = { kind: "if", cond: ifMatch[1].trim(), lane: currentLane ?? 0, branches: [branch] };
+            currentItems().push(ifNode);
+            stack.push({ kind: "if", node: ifNode, items: branch.items });
+            continue;
+          }
+
+          const elseifMatch = line.match(/^elseif\s*[\(（](.+?)[\)）]\s*then(?:\s*[\(（](.+?)[\)）])?\s*$/i);
+          if (elseifMatch && stack.length > 1 && stack[stack.length - 1].kind === "if") {
+            const lbl = elseifMatch[2] ? `${elseifMatch[1].trim()} (${elseifMatch[2].trim()})` : elseifMatch[1].trim();
+            const branch = { label: lbl, items: [] };
+            stack[stack.length - 1].node.branches.push(branch);
+            stack[stack.length - 1].items = branch.items;
+            continue;
+          }
+
+          const elseMatch = line.match(/^else(?:\s*[\(（](.+?)[\)）])?\s*$/i);
+          if (elseMatch && stack.length > 1 && stack[stack.length - 1].kind === "if") {
+            const branch = { label: (elseMatch[1] || "否").trim(), items: [] };
+            stack[stack.length - 1].node.branches.push(branch);
+            stack[stack.length - 1].items = branch.items;
+            continue;
+          }
+
+          if (/^endif$/i.test(line)) {
+            if (stack.length > 1 && stack[stack.length - 1].kind === "if") stack.pop();
+            continue;
+          }
+
+          const whileMatch = line.match(/^while\s*[\(（](.+?)[\)）](?:\s*is\s*[\(（](.+?)[\)）])?\s*$/i);
+          if (whileMatch) {
+            const wNode = { kind: "while", cond: whileMatch[1].trim(), yesLabel: (whileMatch[2] || "是").trim(), noLabel: "否", lane: currentLane ?? 0, items: [] };
+            currentItems().push(wNode);
+            stack.push({ kind: "while", node: wNode, items: wNode.items });
+            continue;
+          }
+          const endwhileMatch = line.match(/^endwhile(?:\s*[\(（](.+?)[\)）])?\s*$/i);
+          if (endwhileMatch && stack.length > 1 && stack[stack.length - 1].kind === "while") {
+            if (endwhileMatch[1]) stack[stack.length - 1].node.noLabel = endwhileMatch[1].trim();
+            stack.pop();
+            continue;
+          }
+
+          if (/^repeat$/i.test(line)) {
+            const wNode = { kind: "while", cond: "循环条件", yesLabel: "继续", noLabel: "退出", lane: currentLane ?? 0, items: [] };
+            currentItems().push(wNode);
+            stack.push({ kind: "repeat", node: wNode, items: wNode.items });
+            continue;
+          }
+          const repEnd = line.match(/^repeat\s+while\s*[\(（](.+?)[\)）](?:\s*is\s*[\(（](.+?)[\)）])?/i);
+          if (repEnd && stack.length > 1 && stack[stack.length - 1].kind === "repeat") {
+            stack[stack.length - 1].node.cond = repEnd[1].trim();
+            if (repEnd[2]) stack[stack.length - 1].node.yesLabel = repEnd[2].trim();
+            stack.pop();
+            continue;
+          }
+
+          if (/^fork$/i.test(line)) {
+            const branch = { label: "并行 1", items: [] };
+            const fNode = { kind: "if", cond: "并行分支", lane: currentLane ?? 0, branches: [branch] };
+            currentItems().push(fNode);
+            stack.push({ kind: "fork", node: fNode, items: branch.items });
+            continue;
+          }
+          if (/^fork\s+again$/i.test(line) && stack.length > 1 && stack[stack.length - 1].kind === "fork") {
+            const fn = stack[stack.length - 1].node;
+            const branch = { label: `并行 ${fn.branches.length + 1}`, items: [] };
+            fn.branches.push(branch);
+            stack[stack.length - 1].items = branch.items;
+            continue;
+          }
+          if (/^end\s+(?:fork|merge)$/i.test(line) && stack.length > 1 && stack[stack.length - 1].kind === "fork") {
+            stack.pop();
+            continue;
+          }
+          if (/^partition\s+/i.test(line) || line === "{" || line === "}") {
+            continue;
+          }
+          const legacyAct = line.match(/^\(\*\)\s*-+>\s*"([^"]+)"$/);
+          if (legacyAct) {
+            currentItems().push({ kind: "start", lane: currentLane ?? 0 });
+            currentItems().push({ kind: "action", lines: [legacyAct[1]], lane: currentLane ?? 0 });
+            continue;
+          }
+
+          if (line.startsWith(":")) {
+            const body = line.slice(1);
+            const singleEnd = body.match(/^(.*?)[;；]$/);
+            if (singleEnd) {
+              const txt = singleEnd[1].trim();
+              currentItems().push({ kind: "action", lines: txt ? [txt] : [""], lane: currentLane ?? 0 });
+            } else {
+              pendingAction = { kind: "action", lines: body.trim() ? [body.trim()] : [], lane: currentLane ?? 0 };
+            }
+            continue;
+          }
+        }
+        if (pendingAction) currentItems().push(pendingAction);
+        if (rootItems.length === 0) {
+          return `<pre><span class="lang-badge">plantuml</span><code>${escapeHtml(rawCode)}</code></pre>`;
+        }
+
+        const hasLanes = lanes.length > 0;
+        const laneCount = hasLanes ? lanes.length : 1;
+        const vGap = 32;
+        const branchGap = 28;
+
+        function measureNode(node) {
+          if (node.kind === "start" || node.kind === "stop" || node.kind === "end") {
+            node.w = 24; node.h = 24; return;
+          }
+          if (node.kind === "action") {
+            const ls = node.lines.length > 0 ? node.lines : [""];
+            const maxU = Math.max(6, ...ls.map(measureTextUnits));
+            node.w = Math.max(120, Math.ceil(maxU * 7.6) + 32);
+            node.h = Math.max(38, ls.length * 20 + 20);
+            return;
+          }
+          if (node.kind === "if") {
+            const u = Math.max(6, measureTextUnits(node.cond));
+            node.diamondW = Math.max(118, Math.ceil(u * 7.8) + 46);
+            node.diamondH = 52;
+            for (const b of node.branches) {
+              measureList(b.items);
+              b.w = Math.max(110, ...b.items.map(it => it.w), Math.ceil(measureTextUnits(b.label) * 7.5) + 28);
+              b.h = b.items.reduce((acc, it) => acc + it.h, 0) + Math.max(0, b.items.length - 1) * vGap;
+            }
+            const sumW = node.branches.reduce((acc, b) => acc + b.w, 0) + Math.max(0, node.branches.length - 1) * branchGap;
+            const maxH = Math.max(24, ...node.branches.map(b => b.h));
+            node.w = Math.max(node.diamondW, sumW);
+            node.h = node.diamondH + 42 + maxH;
+            return;
+          }
+          if (node.kind === "while") {
+            const u = Math.max(6, measureTextUnits(node.cond));
+            node.diamondW = Math.max(118, Math.ceil(u * 7.8) + 46);
+            node.diamondH = 52;
+            measureList(node.items);
+            const innerW = Math.max(120, ...node.items.map(it => it.w));
+            const innerH = node.items.reduce((acc, it) => acc + it.h, 0) + Math.max(0, node.items.length - 1) * vGap;
+            node.w = Math.max(node.diamondW, innerW) + 44;
+            node.h = node.diamondH + 38 + innerH + 22;
+            return;
+          }
+        }
+
+        function measureList(list) {
+          for (const it of list) measureNode(it);
+        }
+        measureList(rootItems);
+
+        // Compute swimlane widths
+        const laneWidths = Array.from({ length: laneCount }, () => 220);
+        for (let i = 0; i < lanes.length; i++) {
+          laneWidths[i] = Math.max(laneWidths[i], Math.ceil(measureTextUnits(lanes[i]) * 8.5) + 60);
+        }
+        function absorbWidths(list) {
+          for (const it of list) {
+            const li = hasLanes ? Math.min(it.lane, laneCount - 1) : 0;
+            laneWidths[li] = Math.max(laneWidths[li], it.w + 56);
+          }
+        }
+        absorbWidths(rootItems);
+
+        const padX = 24;
+        const padTop = hasLanes ? 64 : 28;
+        const padBottom = 36;
+        const laneLeft = [];
+        const laneCenter = [];
+        let curLaneX = padX;
+        for (let i = 0; i < laneCount; i++) {
+          laneLeft.push(curLaneX);
+          laneCenter.push(curLaneX + laneWidths[i] / 2);
+          curLaneX += laneWidths[i];
+        }
+        const totalW = curLaneX + padX;
+
+        const shapes = [];
+        const arrows = [];
+        const uid = "a" + Math.random().toString(36).slice(2, 7);
+
+        function addArrow(x1, y1, x2, y2, label) {
+          let d;
+          if (Math.abs(x1 - x2) < 2) {
+            d = `M ${x1} ${y1} L ${x2} ${y2}`;
+          } else {
+            const midY = y1 + (y2 - y1) * 0.5;
+            d = `M ${x1} ${y1} L ${x1} ${midY} L ${x2} ${midY} L ${x2} ${y2}`;
+          }
+          arrows.push({ d, x1, y1, x2, y2, label: label || "" });
+        }
+
+        function layoutSequence(list, startY, fixedCenterX) {
+          let y = startY;
+          let prevTails = [];
+          let firstEntry = null;
+
+          for (const node of list) {
+            const cx = fixedCenterX != null ? fixedCenterX : laneCenter[hasLanes ? Math.min(node.lane, laneCount - 1) : 0];
+
+            if (node.kind === "start" || node.kind === "stop" || node.kind === "end") {
+              const entry = { x: cx, y: y };
+              const exit = { x: cx, y: y + node.h };
+              if (!firstEntry) firstEntry = entry;
+              for (const t of prevTails) addArrow(t.x, t.y, entry.x, entry.y, t.label);
+              shapes.push({ ...node, x: cx - node.w / 2, y });
+              prevTails = node.kind === "start" ? [exit] : [];
+              y += node.h + vGap;
+            } else if (node.kind === "action") {
+              const entry = { x: cx, y: y };
+              const exit = { x: cx, y: y + node.h };
+              if (!firstEntry) firstEntry = entry;
+              for (const t of prevTails) addArrow(t.x, t.y, entry.x, entry.y, t.label);
+              shapes.push({ ...node, x: cx - node.w / 2, y });
+              prevTails = [exit];
+              y += node.h + vGap;
+            } else if (node.kind === "if") {
+              const entry = { x: cx, y: y };
+              if (!firstEntry) firstEntry = entry;
+              for (const t of prevTails) addArrow(t.x, t.y, entry.x, entry.y, t.label);
+
+              const dx = cx - node.diamondW / 2;
+              const dy = y;
+              shapes.push({ kind: "diamond", text: node.cond, x: dx, y: dy, w: node.diamondW, h: node.diamondH });
+
+              const totalBW = node.branches.reduce((acc, b) => acc + b.w, 0) + Math.max(0, node.branches.length - 1) * branchGap;
+              let bx = cx - totalBW / 2;
+              const branchTopY = dy + node.diamondH + 40;
+              let maxBranchBottom = branchTopY;
+              const nextTails = [];
+
+              node.branches.forEach((b, bIdx) => {
+                const bcx = bx + b.w / 2;
+                const res = layoutSequence(b.items, branchTopY, bcx);
+                const targetX = res.firstEntry ? res.firstEntry.x : bcx;
+                const targetY = res.firstEntry ? res.firstEntry.y : branchTopY;
+
+                // Route from left/right/bottom of diamond
+                const startX = bIdx === 0 && node.branches.length >= 2 ? dx : (bIdx === node.branches.length - 1 && node.branches.length >= 2 ? dx + node.diamondW : cx);
+                const startY = (startX === cx) ? (dy + node.diamondH) : (dy + node.diamondH / 2);
+                const midY = dy + node.diamondH + 14;
+                const d = (startX === cx)
+                  ? `M ${startX} ${startY} L ${targetX} ${targetY}`
+                  : `M ${startX} ${startY} L ${targetX} ${startY} L ${targetX} ${targetY}`;
+                const lx = (startX === cx) ? targetX : (startX + targetX) / 2;
+                const ly = (startX === cx) ? midY : startY - 11;
+                arrows.push({ d, x1: startX, y1: startY, x2: targetX, y2: targetY, label: b.label, labelX: lx, labelY: ly });
+
+                if (b.items.length === 0) {
+                  nextTails.push({ x: bcx, y: branchTopY, label: "" });
+                } else {
+                  nextTails.push(...res.tails);
+                }
+                maxBranchBottom = Math.max(maxBranchBottom, res.bottomY);
+                bx += b.w + branchGap;
+              });
+
+              prevTails = nextTails;
+              y = maxBranchBottom + vGap;
+            } else if (node.kind === "while") {
+              const entry = { x: cx, y: y };
+              if (!firstEntry) firstEntry = entry;
+              for (const t of prevTails) addArrow(t.x, t.y, entry.x, entry.y, t.label);
+              const dx = cx - node.diamondW / 2;
+              const dy = y;
+              shapes.push({ kind: "diamond", text: node.cond, x: dx, y: dy, w: node.diamondW, h: node.diamondH });
+              const innerStartY = dy + node.diamondH + 34;
+              const res = layoutSequence(node.items, innerStartY, cx);
+              if (res.firstEntry) addArrow(cx, dy + node.diamondH, res.firstEntry.x, res.firstEntry.y, node.yesLabel);
+              // Loop-back line on the right
+              const loopX = cx + node.w / 2 - 12;
+              for (const t of res.tails) {
+                const backD = `M ${t.x} ${t.y} L ${t.x} ${res.bottomY + 10} L ${loopX} ${res.bottomY + 10} L ${loopX} ${dy + node.diamondH / 2} L ${dx + node.diamondW} ${dy + node.diamondH / 2}`;
+                arrows.push({ d: backD, x1: t.x, y1: t.y, x2: dx + node.diamondW, y2: dy + node.diamondH / 2, label: "" });
+              }
+              const exitY = res.bottomY + 24;
+              prevTails = [{ x: dx, y: dy + node.diamondH / 2, label: node.noLabel }];
+              y = exitY + vGap;
+            }
+          }
+
+          return { firstEntry, tails: prevTails, bottomY: Math.max(startY, y - vGap) };
+        }
+
+        const layoutRes = layoutSequence(rootItems, padTop, null);
+        const totalH = Math.max(180, layoutRes.bottomY + padBottom);
+
+        const svg = [];
+        svg.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}" width="${Math.ceil(totalW)}" height="${Math.ceil(totalH)}">`);
+        svg.push(`<defs>
+          <marker id="${uid}-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8.5" markerHeight="8.5" orient="auto">
+            <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>`);
+
+        // Swimlanes
+        if (hasLanes) {
+          for (let i = 0; i < lanes.length; i++) {
+            const lx = laneLeft[i];
+            const lw = laneWidths[i];
+            const fillOp = i % 2 === 0 ? "0.03" : "0.06";
+            svg.push(`<rect x="${lx}" y="12" width="${lw}" height="${totalH - 24}" rx="10" fill="var(--accent)" fill-opacity="${fillOp}" stroke="var(--border)" stroke-width="1"/>`);
+            svg.push(`<path d="M ${lx + 10} 12 H ${lx + lw - 10} Q ${lx + lw} 12 ${lx + lw} 22 V 44 H ${lx} V 22 Q ${lx} 12 ${lx + 10} 12 Z" fill="var(--surface)"/>`);
+            svg.push(`<line x1="${lx}" y1="44" x2="${lx + lw}" y2="44" stroke="var(--border)" stroke-width="1"/>`);
+            svg.push(`<text x="${lx + lw / 2}" y="32" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="13" font-weight="600">${escapeHtml(lanes[i])}</text>`);
+          }
+        }
+
+        // Arrows
+        for (const a of arrows) {
+          svg.push(`<path d="${a.d}" fill="none" stroke="var(--accent)" stroke-opacity="0.85" stroke-width="1.45" marker-end="url(#${uid}-arr)"/>`);
+          if (a.label) {
+            const lx = a.labelX != null ? a.labelX : (a.x1 + a.x2) / 2;
+            const ly = a.labelY != null ? a.labelY : (a.y1 + a.y2) / 2;
+            const pw = Math.max(34, Math.ceil(measureTextUnits(a.label) * 7.2) + 14);
+            svg.push(`<rect x="${lx - pw / 2}" y="${ly - 9}" width="${pw}" height="18" rx="9" fill="var(--code-bg)" stroke="var(--border)" stroke-width="1"/>`);
+            svg.push(`<text x="${lx}" y="${ly + 3.5}" text-anchor="middle" fill="var(--accent)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11" font-weight="500">${escapeHtml(a.label)}</text>`);
+          }
+        }
+
+        // Shapes
+        for (const s of shapes) {
+          if (s.kind === "start") {
+            const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="9" fill="var(--accent)"/>`);
+          } else if (s.kind === "stop") {
+            const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="10" fill="none" stroke="var(--accent)" stroke-width="1.8"/>`);
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="5.5" fill="var(--accent)"/>`);
+          } else if (s.kind === "end") {
+            const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="10" fill="var(--code-bg)" stroke="var(--accent)" stroke-width="1.8"/>`);
+            svg.push(`<path d="M ${cx - 4.5} ${cy - 4.5} L ${cx + 4.5} ${cy + 4.5} M ${cx + 4.5} ${cy - 4.5} L ${cx - 4.5} ${cy + 4.5}" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round"/>`);
+          } else if (s.kind === "diamond") {
+            const mx = s.x + s.w / 2, my = s.y + s.h / 2;
+            svg.push(`<polygon points="${mx},${s.y} ${s.x + s.w},${my} ${mx},${s.y + s.h} ${s.x},${my}" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.35"/>`);
+            svg.push(`<text x="${mx}" y="${my + 4.5}" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="500">${escapeHtml(s.text)}</text>`);
+          } else if (s.kind === "action") {
+            svg.push(`<g transform="translate(${s.x}, ${s.y})">`);
+            svg.push(`<rect x="0" y="0" width="${s.w}" height="${s.h}" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2"/>`);
+            const lineH = 20;
+            const startY = (s.h - (s.lines.length - 1) * lineH) / 2 + 4.5;
+            s.lines.forEach((txt, i) => {
+              const weight = (i === 0 && s.lines.length > 1) ? "600" : "400";
+              const fill = (i === 0) ? "var(--heading)" : "var(--muted)";
+              const sz = (i === 0) ? "12.5" : "11.5";
+              svg.push(`<text x="${s.w / 2}" y="${startY + i * lineH}" text-anchor="middle" fill="${fill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="${sz}" font-weight="${weight}">${escapeHtml(txt)}</text>`);
+            });
+            svg.push(`</g>`);
+          }
+        }
+
+        svg.push(`</svg>`);
+        return wrapDiagramBox(badgeLabel || "PLANTUML ACTIVITY", svg.join(""));
       }
 
       function renderMarkdown(md) {
@@ -1476,11 +2022,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
             const rawBlock = codeLines.join("\n");
             const diagram = detectDiagramKind(lang, rawBlock);
             if (diagram) {
-              if (diagram.type === "flowchart") {
-                html.push(renderMermaidFlowchart(rawBlock, diagram.badge));
-              } else {
-                html.push(renderUMLClassDiagram(rawBlock, diagram.badge));
-              }
+              html.push(renderAnyDiagram(diagram, rawBlock));
             } else {
               const badge = lang ? `<span class="lang-badge">${escapeHtml(lang)}</span>` : "";
               const highlighted = highlightCode(rawBlock, lang);
@@ -1604,16 +2146,17 @@ struct MarkdownPreviewView: NSViewRepresentable {
             const childPath = isArr ? `${path}[${k}]` : (path === "$" ? `$.${k}` : `${path}.${k}`);
             return buildJSONNodeHTML(isArr ? null : k, v, childPath, depth + 1);
           }).join("");
+          const headSummary = key !== null ? `"${key}": ${open}` : `${open} ${countLabel}`;
           return `
             <div class="tree-node${collapsedClass}">
-              <div class="tree-row" data-search="${escapeHtml(String(key ?? ""))}">
-                <span class="tree-toggle" onclick="window.toggleTreeNode(this)">▾</span>
-                ${keyHtml}<span>${open}</span>
-                <span class="tree-ellipsis"><span class="tree-count">… ${countLabel}</span><span>${close}</span></span>
+              <div class="tree-row tree-head" data-search="${escapeHtml(String(key ?? ""))}" onclick="window.selectTreePair(event, this)">
+                <span class="tree-toggle" onclick="event.stopPropagation();window.toggleTreeNode(this)">▾</span>
+                ${keyHtml}<span class="tree-brace">${open}</span>
+                <span class="tree-ellipsis"><span class="tree-count">… ${countLabel}</span><span class="tree-brace">${close}</span></span>
                 <span class="tree-count">${countLabel}</span>
                 ${copyBtn}
               </div>
-              <div class="tree-children">${childrenHtml}<div class="tree-row"><span class="tree-leaf-spacer"></span><span>${close}</span></div></div>
+              <div class="tree-children">${childrenHtml}<div class="tree-row tree-tail" onclick="window.selectTreePair(event, this)" ondblclick="window.jumpToTreeHead(event, this)"><span class="tree-leaf-spacer"></span><span class="tree-brace">${close}</span><span class="pair-jump-pill" title="定位到头部" onclick="window.jumpToTreeHead(event, this)">↑ ${escapeHtml(headSummary)}</span></div></div>
             </div>`;
         }
         const searchVal = `${key ?? ""} ${val ?? "null"}`;
@@ -1683,14 +2226,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
         const countLabel = `${meaningfulChildren.length} 子节点`;
         return `
           <div class="tree-node${collapsedClass}">
-            <div class="tree-row" data-search="${escapeHtml(tag + " " + attrSearch)}">
-              <span class="tree-toggle" onclick="window.toggleTreeNode(this)">▾</span>
-              <span>&lt;</span><span class="tok-tag">${escapeHtml(tag)}</span>${attrs}<span>&gt;</span>
+            <div class="tree-row tree-head" data-search="${escapeHtml(tag + " " + attrSearch)}" onclick="window.selectTreePair(event, this)">
+              <span class="tree-toggle" onclick="event.stopPropagation();window.toggleTreeNode(this)">▾</span>
+              <span class="tree-brace">&lt;</span><span class="tok-tag tree-brace">${escapeHtml(tag)}</span>${attrs}<span class="tree-brace">&gt;</span>
               <span class="tree-ellipsis"><span class="tree-count">… ${countLabel}</span><span>&lt;/</span><span class="tok-tag">${escapeHtml(tag)}</span><span>&gt;</span></span>
               <span class="tree-count">${countLabel}</span>
               ${copyBtn}
             </div>
-            <div class="tree-children">${childrenHtml}<div class="tree-row"><span class="tree-leaf-spacer"></span><span>&lt;/</span><span class="tok-tag">${escapeHtml(tag)}</span><span>&gt;</span></div></div>
+            <div class="tree-children">${childrenHtml}<div class="tree-row tree-tail" onclick="window.selectTreePair(event, this)" ondblclick="window.jumpToTreeHead(event, this)"><span class="tree-leaf-spacer"></span><span class="tree-brace">&lt;/</span><span class="tok-tag tree-brace">${escapeHtml(tag)}</span><span class="tree-brace">&gt;</span><span class="pair-jump-pill" title="定位到头部" onclick="window.jumpToTreeHead(event, this)">↑ &lt;${escapeHtml(tag)}&gt;</span></div></div>
           </div>`;
       }
 
@@ -1726,13 +2269,163 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
       }
 
+      let codeBlockPairs = [];
+
+      function computeCodePairs(rawCode, lang) {
+        const rawLines = rawCode.replace(/\r\n/g, "\n").split("\n");
+        const pairs = [];
+        const stack = [];
+        const tagStack = [];
+        const isMarkup = ["html", "htm", "xml", "plist", "svg", "vue", "svelte"].includes((lang || "").toLowerCase());
+        const voidTags = new Set(["area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"]);
+
+        const leadingCol = (line) => {
+          let c = 0;
+          for (const ch of line) {
+            if (ch === " ") c += 1;
+            else if (ch === "\t") c += 4;
+            else break;
+          }
+          return c;
+        };
+
+        let inBlockComment = false;
+        for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+          const line = rawLines[lineIdx];
+          let inStr = null;
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            const next = line[i + 1] || "";
+            if (inBlockComment) {
+              if (ch === "*" && next === "/") { inBlockComment = false; i++; }
+              continue;
+            }
+            if (inStr) {
+              if (ch === "\\") { i++; continue; }
+              if (ch === inStr) inStr = null;
+              continue;
+            }
+            if (ch === "/" && next === "/") break;
+            if (ch === "/" && next === "*") { inBlockComment = true; i++; continue; }
+            if (ch === '"' || ch === "'" || ch === "`") { inStr = ch; continue; }
+            if (ch === "{" || ch === "[" || ch === "(") {
+              stack.push({ ch, line: lineIdx, col: leadingCol(line) });
+            } else if (ch === "}" || ch === "]" || ch === ")") {
+              const want = ch === "}" ? "{" : (ch === "]" ? "[" : "(");
+              for (let s = stack.length - 1; s >= 0; s--) {
+                if (stack[s].ch === want) {
+                  const open = stack.splice(s, 1)[0];
+                  if (lineIdx > open.line) {
+                    pairs.push({ open: open.line, close: lineIdx, col: Math.min(open.col, leadingCol(line)) });
+                  }
+                  break;
+                }
+              }
+            }
+          }
+          if (isMarkup) {
+            const tagRe = /<(\/?)([A-Za-z][A-Za-z0-9:-]*)([^>]*)>/g;
+            let m;
+            while ((m = tagRe.exec(line)) !== null) {
+              const isClose = m[1] === "/";
+              const name = m[2].toLowerCase();
+              const selfClose = /\/\s*$/.test(m[3]) || voidTags.has(name);
+              if (selfClose) continue;
+              if (!isClose) {
+                tagStack.push({ name, line: lineIdx, col: leadingCol(line) });
+              } else {
+                for (let s = tagStack.length - 1; s >= 0; s--) {
+                  if (tagStack[s].name === name) {
+                    const open = tagStack.splice(s, 1)[0];
+                    if (lineIdx > open.line) {
+                      pairs.push({ open: open.line, close: lineIdx, col: Math.min(open.col, leadingCol(line)) });
+                    }
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+        return pairs;
+      }
+
       function renderCodeLines(rawCode, lang) {
+        codeBlockPairs = computeCodePairs(rawCode, lang);
+        const pairLines = new Set();
+        for (const p of codeBlockPairs) { pairLines.add(p.open); pairLines.add(p.close); }
         const highlighted = highlightCode(rawCode, lang);
         const lines = highlighted.replace(/\r\n/g, "\n").split("\n");
-        return lines.map((lineHtml, idx) =>
-          `<div class="code-line"><span class="line-num">${idx + 1}</span><span class="line-code">${lineHtml || " "}</span></div>`
-        ).join("");
+        return lines.map((lineHtml, idx) => {
+          const cls = pairLines.has(idx) ? "code-line code-has-pair" : "code-line";
+          return `<div class="${cls}" data-line="${idx}" onclick="window.selectCodePair(event, this)"><span class="line-num">${idx + 1}</span><span class="line-code">${lineHtml || " "}</span></div>`;
+        }).join("");
       }
+
+      window.selectCodePair = function(event, lineEl) {
+        if (event.target && event.target.closest(".pair-jump-pill")) return;
+        const body = lineEl.closest(".code-file-body");
+        if (!body) return;
+        const lineIdx = Number(lineEl.getAttribute("data-line"));
+        const wasTail = lineEl.classList.contains("code-pair-tail");
+        const wasHead = lineEl.classList.contains("code-pair-head");
+
+        body.querySelectorAll(".code-pair-head, .code-pair-tail").forEach(el => {
+          el.classList.remove("code-pair-head", "code-pair-tail");
+        });
+        body.querySelectorAll(".code-pair-guide, .pair-jump-pill").forEach(el => el.remove());
+        if (wasTail || wasHead) return;
+
+        const pair = codeBlockPairs.find(p => p.close === lineIdx) || codeBlockPairs.find(p => p.open === lineIdx);
+        if (!pair) return;
+        const openEl = body.querySelector(`.code-line[data-line="${pair.open}"]`);
+        const closeEl = body.querySelector(`.code-line[data-line="${pair.close}"]`);
+        if (!openEl || !closeEl) return;
+
+        openEl.classList.add("code-pair-head");
+        closeEl.classList.add("code-pair-tail");
+
+        const top = openEl.offsetTop + openEl.offsetHeight;
+        const height = Math.max(0, closeEl.offsetTop - top);
+        if (height > 0) {
+          const guide = document.createElement("div");
+          guide.className = "code-pair-guide";
+          guide.style.top = top + "px";
+          guide.style.height = height + "px";
+          guide.style.left = `calc(52px + ${pair.col}ch + 0.35ch)`;
+          body.appendChild(guide);
+        }
+
+        const pill = document.createElement("span");
+        pill.className = "pair-jump-pill";
+        pill.textContent = `↑ 第 ${pair.open + 1} 行`;
+        pill.title = "定位到头部";
+        pill.onclick = (e) => {
+          e.stopPropagation();
+          openEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        };
+        closeEl.appendChild(pill);
+      };
+
+      window.selectTreePair = function(event, rowEl) {
+        if (event.target && event.target.closest(".tree-toggle, .tree-path-btn, .pair-jump-pill")) return;
+        const node = rowEl.classList.contains("tree-tail")
+          ? (rowEl.parentElement ? rowEl.parentElement.parentElement : null)
+          : rowEl.closest(".tree-node");
+        if (!node || !node.classList.contains("tree-node")) return;
+        const already = node.classList.contains("pair-active");
+        document.querySelectorAll(".tree-node.pair-active").forEach(n => n.classList.remove("pair-active"));
+        if (!already) node.classList.add("pair-active");
+      };
+
+      window.jumpToTreeHead = function(event, el) {
+        event.stopPropagation();
+        const tailRow = el.closest(".tree-tail");
+        const node = tailRow && tailRow.parentElement ? tailRow.parentElement.parentElement : null;
+        if (!node) return;
+        const head = node.querySelector(":scope > .tree-row.tree-head");
+        if (head) head.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
 
       window.toggleTreeNode = function(el) {
         const node = el.closest(".tree-node");

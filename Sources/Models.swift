@@ -144,6 +144,8 @@ struct DocumentTab: Identifiable, Equatable {
     var scrollFraction: Double
     var imageZoom: Double
     var imageFitToWindow: Bool
+    var lastKnownModDate: Date?
+    var reloadVersion: Int
 
     init(
         id: UUID = UUID(),
@@ -153,7 +155,9 @@ struct DocumentTab: Identifiable, Equatable {
         isDirty: Bool = false,
         scrollFraction: Double = 0.0,
         imageZoom: Double = 1.0,
-        imageFitToWindow: Bool = true
+        imageFitToWindow: Bool = true,
+        lastKnownModDate: Date? = nil,
+        reloadVersion: Int = 0
     ) {
         self.id = id
         self.fileURL = fileURL
@@ -163,6 +167,8 @@ struct DocumentTab: Identifiable, Equatable {
         self.scrollFraction = scrollFraction
         self.imageZoom = imageZoom
         self.imageFitToWindow = imageFitToWindow
+        self.lastKnownModDate = lastKnownModDate
+        self.reloadVersion = reloadVersion
     }
 
     var displayName: String {
@@ -174,7 +180,13 @@ struct DocumentTab: Identifiable, Equatable {
 final class AppState: ObservableObject {
     @Published var tabs: [DocumentTab]
     @Published var activeTabID: UUID
-    @Published var rootFolderURL: URL?
+    @Published var rootFolderURL: URL? {
+        didSet {
+            if rootFolderURL != oldValue {
+                restartDirectoryWatcher()
+            }
+        }
+    }
     @Published var sidebarNodes: [FileNode] = []
     @Published var isSidebarVisible: Bool = true
     @Published var viewMode: ViewMode = .split
@@ -184,6 +196,7 @@ final class AppState: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var collapsedFolders: Set<URL> = []
     @Published var isWidthPopoverPresented: Bool = false
+    @Published var isZoomPopoverPresented: Bool = false
     @Published var isFindBarVisible: Bool = false
     @Published var isReplaceVisible: Bool = false
     @Published var findQuery: String = "" {
@@ -215,9 +228,14 @@ final class AppState: ObservableObject {
     @Published var previewMaxWidth: Double = 1120 {
         didSet { UserDefaults.standard.set(previewMaxWidth, forKey: "kview.previewMaxWidth") }
     }
+    @Published var previewZoom: Double = 1.0 {
+        didSet { UserDefaults.standard.set(previewZoom, forKey: "kview.previewZoom") }
+    }
 
     private var statusClearTask: Task<Void, Never>?
     private var sidebarScanTask: Task<Void, Never>?
+    private var directoryWatcher: DirectoryWatcher?
+    private var appActiveObserver: NSObjectProtocol?
 
     init() {
         let initial = DocumentTab(fileURL: nil, fileKind: .markdown, text: AppState.welcomeMarkdown)
@@ -237,6 +255,27 @@ final class AppState: ObservableObject {
         let savedWidth = defaults.double(forKey: "kview.previewMaxWidth")
         if savedWidth >= 600 && savedWidth <= 2400 {
             self.previewMaxWidth = savedWidth
+        }
+        let savedZoom = defaults.double(forKey: "kview.previewZoom")
+        if savedZoom >= 0.5 && savedZoom <= 3.0 {
+            self.previewZoom = savedZoom
+        }
+
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAutoRefresh()
+            }
+        }
+    }
+
+    deinit {
+        directoryWatcher?.stop()
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -421,6 +460,33 @@ final class AppState: ObservableObject {
         showToast("已复制路径")
     }
 
+    func copyRelativePath(_ url: URL) {
+        var rel = url.path
+        if let root = rootFolderURL?.standardizedFileURL.path {
+            let std = url.standardizedFileURL.path
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if std.hasPrefix(prefix) {
+                rel = String(std.dropFirst(prefix.count))
+            }
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(rel, forType: .string)
+        showToast("已复制相对路径")
+    }
+
+    func copyFileName(_ url: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.lastPathComponent, forType: .string)
+        showToast("已复制文件名")
+    }
+
+    func copyFileToClipboard(_ url: URL) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([url as NSURL])
+        showToast("已复制 \(url.lastPathComponent)")
+    }
+
     func confirmCloseAllDirtyTabs() -> Bool {
         let dirtyTabs = tabs.filter { $0.isDirty && !$0.fileKind.isImage }
         for tab in dirtyTabs {
@@ -483,6 +549,60 @@ final class AppState: ObservableObject {
 
     func toggleFullPreviewWidth() {
         setFullPreviewWidth(!isFullPreviewWidth)
+    }
+
+    // MARK: - Preview Zoom
+
+    var previewZoomLabel: String {
+        "\(Int(round(previewZoom * 100)))%"
+    }
+
+    func setPreviewZoom(_ value: Double, showFeedback: Bool = false) {
+        let clamped = min(max(round(value * 20) / 20, 0.5), 3.0)
+        previewZoom = clamped
+        if showFeedback {
+            showToast("预览缩放：\(previewZoomLabel)")
+        }
+    }
+
+    func stepPreviewZoom(by delta: Double) {
+        if currentFileKind.isImage {
+            imageFitToWindow = false
+            imageZoom = min(max(imageZoom + delta, 0.2), 4.0)
+            return
+        }
+        let next = min(max(previewZoom + delta, 0.5), 3.0)
+        previewZoom = round(next * 100) / 100
+    }
+
+    func zoomInPreview() {
+        if currentFileKind.isImage {
+            imageFitToWindow = false
+            imageZoom = min(4.0, round((imageZoom + 0.2) * 10) / 10)
+            showToast("图片缩放：\(Int(round(imageZoom * 100)))%")
+            return
+        }
+        setPreviewZoom(previewZoom + 0.1, showFeedback: true)
+    }
+
+    func zoomOutPreview() {
+        if currentFileKind.isImage {
+            imageFitToWindow = false
+            imageZoom = max(0.2, round((imageZoom - 0.2) * 10) / 10)
+            showToast("图片缩放：\(Int(round(imageZoom * 100)))%")
+            return
+        }
+        setPreviewZoom(previewZoom - 0.1, showFeedback: true)
+    }
+
+    func resetPreviewZoom() {
+        if currentFileKind.isImage {
+            imageFitToWindow = true
+            imageZoom = 1.0
+            showToast("图片已适应窗口")
+            return
+        }
+        setPreviewZoom(1.0, showFeedback: true)
     }
 
     // MARK: - Counts & Editing
@@ -755,7 +875,8 @@ final class AppState: ObservableObject {
                     fileURL: url,
                     fileKind: FileKind.detect(for: url),
                     text: "",
-                    isDirty: false
+                    isDirty: false,
+                    lastKnownModDate: Self.modificationDate(for: url)
                 )
                 if shouldReuseCurrentPlaceholderTab() {
                     tabs[0] = newTab
@@ -821,6 +942,7 @@ final class AppState: ObservableObject {
         let kind = FileKind.detect(for: url)
         let newTab: DocumentTab
 
+        let modDate = Self.modificationDate(for: url)
         if kind.isImage {
             newTab = DocumentTab(
                 fileURL: url,
@@ -828,7 +950,8 @@ final class AppState: ObservableObject {
                 text: "",
                 isDirty: false,
                 imageZoom: 1.0,
-                imageFitToWindow: true
+                imageFitToWindow: true,
+                lastKnownModDate: modDate
             )
         } else {
             do {
@@ -837,7 +960,8 @@ final class AppState: ObservableObject {
                     fileURL: url,
                     fileKind: kind,
                     text: content,
-                    isDirty: false
+                    isDirty: false,
+                    lastKnownModDate: modDate
                 )
             } catch {
                 showToast("无法读取文件：\(error.localizedDescription)")
@@ -879,6 +1003,7 @@ final class AppState: ObservableObject {
                 try tabs[idx].text.write(to: url, atomically: true, encoding: .utf8)
                 tabs[idx].isDirty = false
                 tabs[idx].fileKind = FileKind.detect(for: url)
+                tabs[idx].lastKnownModDate = Self.modificationDate(for: url)
                 showToast("已保存 \(url.lastPathComponent)")
                 return true
             } catch {
@@ -926,10 +1051,50 @@ final class AppState: ObservableObject {
         throw NSError(domain: "KView", code: 1, userInfo: [NSLocalizedDescriptionKey: "不支持的文件编码"])
     }
 
+    private static func modificationDate(for url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    }
+
+    private func restartDirectoryWatcher() {
+        directoryWatcher?.stop()
+        directoryWatcher = nil
+        guard let root = rootFolderURL else { return }
+        let watcher = DirectoryWatcher(url: root, debounceInterval: 0.2) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAutoRefresh()
+            }
+        }
+        watcher.start()
+        directoryWatcher = watcher
+    }
+
+    private func handleAutoRefresh() {
+        refreshSidebar()
+        reloadUnmodifiedOpenTabs()
+    }
+
+    private func reloadUnmodifiedOpenTabs() {
+        for idx in tabs.indices {
+            guard let url = tabs[idx].fileURL, !tabs[idx].isDirty else { continue }
+            guard let diskModDate = Self.modificationDate(for: url) else { continue }
+            if tabs[idx].lastKnownModDate == diskModDate { continue }
+
+            tabs[idx].lastKnownModDate = diskModDate
+            if tabs[idx].fileKind.isImage {
+                tabs[idx].reloadVersion += 1
+            } else if let updated = try? Self.readTextFile(at: url), updated != tabs[idx].text {
+                tabs[idx].text = updated
+                if tabs[idx].id == activeTabID && isFindBarVisible {
+                    recomputeFindMatches(resetIndex: false)
+                }
+            }
+        }
+    }
+
     func refreshSidebar() {
         sidebarScanTask?.cancel()
         guard let root = rootFolderURL else {
-            sidebarNodes = []
+            if !sidebarNodes.isEmpty { sidebarNodes = [] }
             return
         }
         sidebarScanTask = Task { [weak self] in
@@ -938,7 +1103,10 @@ final class AppState: ObservableObject {
                 return Self.buildTree(at: root, depth: 0, remainingBudget: &budget)
             }.value
             if Task.isCancelled { return }
-            self?.sidebarNodes = nodes
+            guard let self = self else { return }
+            if self.sidebarNodes != nodes {
+                self.sidebarNodes = nodes
+            }
         }
     }
 

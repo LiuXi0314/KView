@@ -190,6 +190,28 @@ struct ContentView: View {
                                 .fill(p.surfaceHover)
                         )
 
+                        if state.viewMode != .editorOnly {
+                            Button {
+                                state.isZoomPopoverPresented.toggle()
+                            } label: {
+                                Text(state.previewZoomLabel)
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle((state.isZoomPopoverPresented || abs(state.previewZoom - 1.0) > 0.01) ? p.accent : p.textSecondary)
+                                    .padding(.horizontal, 6)
+                                    .frame(height: 22)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .fill(state.isZoomPopoverPresented ? p.accentSoftBg : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("调整预览缩放 (⌘+ / ⌘- / ⌥⌘0，支持 ⌘+滚轮与双指捏合)")
+                            .popover(isPresented: $state.isZoomPopoverPresented, arrowEdge: .bottom) {
+                                zoomControlPopover
+                            }
+                        }
+
                         if state.currentFileKind.isMarkdown {
                             Button {
                                 state.isWidthPopoverPresented.toggle()
@@ -499,6 +521,82 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+    private var zoomControlPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("预览缩放")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                Text(state.previewZoomLabel)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(p.accent)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    state.zoomOutPreview()
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                Slider(
+                    value: Binding(
+                        get: { state.previewZoom },
+                        set: { state.setPreviewZoom($0) }
+                    ),
+                    in: 0.5...3.0,
+                    step: 0.05
+                )
+                .tint(p.accent)
+
+                Button {
+                    state.zoomInPreview()
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 6) {
+                presetZoomButton(label: "75%", zoom: 0.75)
+                presetZoomButton(label: "100%", zoom: 1.0)
+                presetZoomButton(label: "125%", zoom: 1.25)
+                presetZoomButton(label: "150%", zoom: 1.5)
+            }
+
+            Text("支持 ⌘+ / ⌘-、⌘+滚轮或触控板双指捏合")
+                .font(.system(size: 10.5))
+                .foregroundStyle(p.textMuted)
+        }
+        .padding(14)
+        .frame(width: 248)
+        .preferredColorScheme(state.theme.colorScheme)
+    }
+
+    private func presetZoomButton(label: String, zoom: Double) -> some View {
+        let active = abs(state.previewZoom - zoom) < 0.02
+        return Button {
+            state.setPreviewZoom(zoom, showFeedback: true)
+        } label: {
+            Text(label)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(active ? p.accentSoftBg : p.surfaceHover)
+                )
+                .foregroundStyle(active ? p.accent : p.textSecondary)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var previewPane: some View {
         MarkdownPreviewView(
             tabID: state.activeTabID,
@@ -508,10 +606,14 @@ struct ContentView: View {
             documentBaseURL: state.currentFileURL?.deletingLastPathComponent(),
             scrollFraction: state.scrollFraction,
             maxWidth: state.effectivePreviewMaxWidth,
+            previewZoom: state.previewZoom,
             findQuery: state.isFindBarVisible ? state.findQuery : "",
             findCurrentIndex: state.findCurrentIndex,
             findCaseSensitive: state.findCaseSensitive,
-            findJumpRequestID: state.findJumpRequestID
+            findJumpRequestID: state.findJumpRequestID,
+            onZoomStep: { delta in
+                state.stepPreviewZoom(by: delta)
+            }
         )
     }
 
@@ -534,6 +636,17 @@ struct ContentView: View {
 
             Text(state.currentFileKind.displayLabel)
                 .foregroundStyle(p.accent.opacity(0.90))
+
+            if state.currentFileKind.supportsSplitPreview && state.viewMode != .editorOnly {
+                Button {
+                    state.isZoomPopoverPresented.toggle()
+                } label: {
+                    Text("缩放 \(state.previewZoomLabel)")
+                        .foregroundStyle(abs(state.previewZoom - 1.0) > 0.01 ? p.accent : p.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("点击调整预览缩放 (⌘+ / ⌘- / ⌥⌘0)")
+            }
 
             if state.currentFileKind.isMarkdown {
                 Button {
