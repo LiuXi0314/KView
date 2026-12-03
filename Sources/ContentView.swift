@@ -30,7 +30,7 @@ struct ContentView: View {
                 HSplitView {
                     if state.isSidebarVisible {
                         SidebarView(state: state)
-                            .frame(minWidth: 180, idealWidth: 215, maxWidth: 300)
+                            .frame(minWidth: 180, idealWidth: 280, maxWidth: 640)
                     }
 
                     workspaceArea

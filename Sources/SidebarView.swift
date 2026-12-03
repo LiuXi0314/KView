@@ -143,6 +143,7 @@ private struct SidebarNodeRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(node.name)
                 .contextMenu {
                     Button("复制") { state.copyFileToClipboard(node.url) }
                     Button("复制路径") { state.copyFilePath(node.url) }
@@ -184,6 +185,7 @@ private struct SidebarNodeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(node.name)
             .contextMenu {
                 Button("复制") { state.copyFileToClipboard(node.url) }
                 Button("复制路径") { state.copyFilePath(node.url) }
