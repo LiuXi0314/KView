@@ -8,16 +8,20 @@ CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 SDK_PATH="$(xcrun --show-sdk-path)"
+ARCH="$(uname -m)"
+MIN_MACOS="13.0"
+TARGET_TRIPLE="${ARCH}-apple-macos${MIN_MACOS}"
 
 cd "$PROJECT_DIR"
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-echo "Compiling ${APP_NAME} with swiftc..."
+echo "Compiling ${APP_NAME} with swiftc (target: ${TARGET_TRIPLE})..."
 swiftc \
     -O \
     -swift-version 5 \
+    -target "$TARGET_TRIPLE" \
     -sdk "$SDK_PATH" \
     -parse-as-library \
     -framework SwiftUI \
@@ -35,7 +39,7 @@ chmod +x "$MACOS_DIR/$APP_NAME"
 if [ -f "$PROJECT_DIR/Assets/render_icon.swift" ]; then
     echo "Generating AppIcon.icns..."
     ICON_BIN="$PROJECT_DIR/.render_icon_bin"
-    swiftc -O -sdk "$SDK_PATH" -framework AppKit -framework CoreGraphics \
+    swiftc -O -target "$TARGET_TRIPLE" -sdk "$SDK_PATH" -framework AppKit -framework CoreGraphics \
         "$PROJECT_DIR/Assets/render_icon.swift" -o "$ICON_BIN"
     "$ICON_BIN" "$PROJECT_DIR/Assets/AppIcon.png" "$RESOURCES_DIR/AppIcon.icns"
     rm -f "$ICON_BIN"
@@ -63,9 +67,9 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>

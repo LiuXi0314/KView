@@ -250,6 +250,8 @@ struct DarkTextEditor: NSViewRepresentable {
     var findMatchRanges: [NSRange]
     var findActiveRange: NSRange?
     var findJumpRequestID: UUID
+    var outlineJumpRange: NSRange? = nil
+    var outlineJumpRequestID: UUID = UUID()
     var onScroll: (Double) -> Void
     var onFileDrop: ([URL]) -> Void
     var onFormat: () -> Void
@@ -376,6 +378,7 @@ struct DarkTextEditor: NSViewRepresentable {
 
         let findChanged = (context.coordinator.lastFindRanges != findMatchRanges) || (context.coordinator.lastFindActiveRange != findActiveRange)
         let jumpRequested = (context.coordinator.lastFindJumpID != findJumpRequestID)
+        let outlineJumpRequested = (context.coordinator.lastOutlineJumpID != outlineJumpRequestID)
 
         if tabChanged {
             context.coordinator.isProgrammaticUpdate = true
@@ -430,6 +433,8 @@ struct DarkTextEditor: NSViewRepresentable {
 
         if jumpRequested, let active = findActiveRange {
             context.coordinator.scrollToAndSelect(active)
+        } else if outlineJumpRequested, let target = outlineJumpRange {
+            context.coordinator.scrollToAndSelect(target)
         }
 
         context.coordinator.lastTabID = tabID
@@ -438,6 +443,7 @@ struct DarkTextEditor: NSViewRepresentable {
         context.coordinator.lastFindRanges = findMatchRanges
         context.coordinator.lastFindActiveRange = findActiveRange
         context.coordinator.lastFindJumpID = findJumpRequestID
+        context.coordinator.lastOutlineJumpID = outlineJumpRequestID
 
         if let action = formatAction, context.coordinator.lastFormatID != formatRequestID {
             context.coordinator.lastFormatID = formatRequestID
@@ -457,6 +463,7 @@ struct DarkTextEditor: NSViewRepresentable {
         var lastFindRanges: [NSRange] = []
         var lastFindActiveRange: NSRange?
         var lastFindJumpID: UUID?
+        var lastOutlineJumpID: UUID?
         var isProgrammaticUpdate = false
         private var highlightWorkItem: DispatchWorkItem?
 

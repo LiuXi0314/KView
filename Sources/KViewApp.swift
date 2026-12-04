@@ -78,6 +78,9 @@ struct KViewApp: App {
                 Button("打开文件夹...") { state.openFolderPanel() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
 
+                Button("快速打开文件...") { state.openQuickOpen() }
+                    .keyboardShortcut("p", modifiers: .command)
+
                 Divider()
 
                 Button("保存") { state.saveDocument() }
@@ -85,6 +88,13 @@ struct KViewApp: App {
 
                 Button("另存为...") { state.saveDocumentAs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("导出为 PDF...") { state.exportPreviewAsPDF() }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+
+                Button("导出为 HTML...") { state.exportPreviewAsHTML() }
 
                 Divider()
 
@@ -127,6 +137,13 @@ struct KViewApp: App {
                     }
                 }
                 .keyboardShortcut("\\", modifiers: .command)
+
+                Button("切换大纲视图") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        state.toggleOutlineTab()
+                    }
+                }
+                .keyboardShortcut("o", modifiers: [.command, .option])
 
                 Button("切换深色 / 浅色外观") {
                     withAnimation(.easeInOut(duration: 0.16)) {

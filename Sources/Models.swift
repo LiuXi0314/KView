@@ -19,6 +19,21 @@ enum ViewMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case files = "目录"
+    case outline = "大纲"
+
+    var id: String { rawValue }
+}
+
+struct HeadingItem: Identifiable, Equatable {
+    let id: Int
+    let level: Int
+    let title: String
+    let lineNumber: Int
+    let range: NSRange
+}
+
 enum EditorFormatAction: Equatable {
     case bold
     case italic
@@ -189,6 +204,9 @@ final class AppState: ObservableObject {
     }
     @Published var sidebarNodes: [FileNode] = []
     @Published var isSidebarVisible: Bool = true
+    @Published var sidebarTab: SidebarTab = .files
+    @Published var sidebarFilterQuery: String = ""
+    @Published var isQuickOpenVisible: Bool = false
     @Published var viewMode: ViewMode = .split
     @Published var formatRequestID: UUID = UUID()
     @Published var pendingFormatAction: EditorFormatAction?
@@ -197,6 +215,11 @@ final class AppState: ObservableObject {
     @Published var collapsedFolders: Set<URL> = []
     @Published var isWidthPopoverPresented: Bool = false
     @Published var isZoomPopoverPresented: Bool = false
+    @Published var outlineJumpTargetRange: NSRange? = nil
+    @Published var outlineJumpHeadingIndex: Int = 0
+    @Published var outlineJumpRequestID: UUID = UUID()
+    @Published var exportPDFRequestID: UUID = UUID()
+    @Published var exportHTMLRequestID: UUID = UUID()
     @Published var isFindBarVisible: Bool = false
     @Published var isReplaceVisible: Bool = false
     @Published var findQuery: String = "" {
@@ -485,6 +508,232 @@ final class AppState: ObservableObject {
         pb.clearContents()
         pb.writeObjects([url as NSURL])
         showToast("已复制 \(url.lastPathComponent)")
+    }
+
+    // MARK: - Outline (TOC), Quick Open & Sidebar File Management
+
+    var outlineHeadings: [HeadingItem] {
+        guard currentFileKind.isMarkdown, !text.isEmpty else { return [] }
+        var items: [HeadingItem] = []
+        let nsText = text as NSString
+        var idx = 0
+        var lineNum = 1
+        var inFence = false
+        var headingIdx = 0
+
+        while idx < nsText.length {
+            let lineRange = nsText.lineRange(for: NSRange(location: idx, length: 0))
+            let rawLine = nsText.substring(with: lineRange)
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inFence.toggle()
+            } else if !inFence, trimmed.hasPrefix("#") {
+                var hashes = 0
+                for ch in trimmed {
+                    if ch == "#" { hashes += 1 } else { break }
+                }
+                if hashes >= 1 && hashes <= 6 {
+                    let rest = trimmed.dropFirst(hashes)
+                    if rest.first == " " || rest.first == "\t" {
+                        let cleanTitle = rest.trimmingCharacters(in: .whitespaces)
+                            .replacingOccurrences(of: #"\s+#+\s*$"#, with: "", options: .regularExpression)
+                        if !cleanTitle.isEmpty {
+                            items.append(HeadingItem(
+                                id: headingIdx,
+                                level: hashes,
+                                title: cleanTitle,
+                                lineNumber: lineNum,
+                                range: lineRange
+                            ))
+                            headingIdx += 1
+                        }
+                    }
+                }
+            }
+
+            lineNum += 1
+            let next = NSMaxRange(lineRange)
+            if next <= idx { break }
+            idx = next
+        }
+        return items
+    }
+
+    func jumpToHeading(_ item: HeadingItem) {
+        outlineJumpTargetRange = item.range
+        outlineJumpHeadingIndex = item.id
+        outlineJumpRequestID = UUID()
+    }
+
+    func toggleOutlineTab() {
+        if !isSidebarVisible {
+            isSidebarVisible = true
+            sidebarTab = .outline
+        } else if sidebarTab == .outline {
+            sidebarTab = .files
+        } else {
+            sidebarTab = .outline
+        }
+    }
+
+    func openQuickOpen() {
+        isQuickOpenVisible = true
+    }
+
+    func closeQuickOpen() {
+        isQuickOpenVisible = false
+    }
+
+    var allSidebarFiles: [FileNode] {
+        var result: [FileNode] = []
+        func walk(_ nodes: [FileNode]) {
+            for n in nodes {
+                if n.isDirectory {
+                    if let c = n.children { walk(c) }
+                } else {
+                    result.append(n)
+                }
+            }
+        }
+        walk(sidebarNodes)
+        return result
+    }
+
+    var filteredSidebarNodes: [FileNode] {
+        let q = sidebarFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return sidebarNodes }
+        func filter(_ nodes: [FileNode]) -> [FileNode] {
+            var out: [FileNode] = []
+            for n in nodes {
+                if n.isDirectory {
+                    let matchedChildren = filter(n.children ?? [])
+                    if n.name.lowercased().contains(q) || !matchedChildren.isEmpty {
+                        var copy = n
+                        copy.children = matchedChildren.isEmpty ? n.children : matchedChildren
+                        out.append(copy)
+                    }
+                } else if n.name.lowercased().contains(q) {
+                    out.append(n)
+                }
+            }
+            return out
+        }
+        return filter(sidebarNodes)
+    }
+
+    func relativePath(for url: URL) -> String {
+        guard let root = rootFolderURL?.standardizedFileURL.path else { return url.lastPathComponent }
+        let std = url.standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        if std.hasPrefix(prefix) {
+            return String(std.dropFirst(prefix.count))
+        }
+        return url.lastPathComponent
+    }
+
+    func renameFileOrFolder(_ url: URL) {
+        let alert = NSAlert()
+        alert.messageText = "重命名「\(url.lastPathComponent)」"
+        alert.informativeText = "输入新的名称："
+        alert.addButton(withTitle: "重命名")
+        alert.addButton(withTitle: "取消")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.stringValue = url.lastPathComponent
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let newName = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newName.isEmpty, newName != url.lastPathComponent, !newName.contains("/") else { return }
+
+        let destURL = url.deletingLastPathComponent().appendingPathComponent(newName)
+        do {
+            try FileManager.default.moveItem(at: url, to: destURL)
+            for i in tabs.indices {
+                if tabs[i].fileURL == url {
+                    tabs[i].fileURL = destURL
+                    tabs[i].fileKind = FileKind.detect(for: destURL)
+                } else if let tabURL = tabs[i].fileURL, tabURL.path.hasPrefix(url.path + "/") {
+                    let suffix = String(tabURL.path.dropFirst(url.path.count))
+                    tabs[i].fileURL = URL(fileURLWithPath: destURL.path + suffix)
+                }
+            }
+            refreshSidebar()
+            showToast("已重命名为 \(newName)")
+        } catch {
+            showToast("重命名失败：\(error.localizedDescription)")
+        }
+    }
+
+    func newFolderInDirectory(_ parentURL: URL?) {
+        guard let base = parentURL ?? rootFolderURL else { return }
+        let alert = NSAlert()
+        alert.messageText = "新建文件夹"
+        alert.informativeText = "将在「\(base.lastPathComponent)」下创建："
+        alert.addButton(withTitle: "创建")
+        alert.addButton(withTitle: "取消")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.stringValue = "新文件夹"
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("/") else { return }
+
+        let dest = base.appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+            refreshSidebar()
+            showToast("已创建文件夹 \(name)")
+        } catch {
+            showToast("创建失败：\(error.localizedDescription)")
+        }
+    }
+
+    func moveToTrash(_ url: URL) {
+        let alert = NSAlert()
+        alert.messageText = "确定将「\(url.lastPathComponent)」移到废纸篓？"
+        alert.informativeText = "可在系统废纸篓中恢复。"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "移到废纸篓")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            if let idx = tabs.firstIndex(where: { $0.fileURL == url }) {
+                tabs[idx].isDirty = false
+                closeTab(tabs[idx].id)
+            }
+            refreshSidebar()
+            showToast("已移到废纸篓：\(url.lastPathComponent)")
+        } catch {
+            showToast("删除失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Document Export
+
+    func exportPreviewAsPDF() {
+        guard currentFileKind.supportsSplitPreview else {
+            showToast("当前文件不支持导出 PDF")
+            return
+        }
+        if viewMode == .editorOnly { viewMode = .split }
+        exportPDFRequestID = UUID()
+    }
+
+    func exportPreviewAsHTML() {
+        guard currentFileKind.supportsSplitPreview else {
+            showToast("当前文件不支持导出 HTML")
+            return
+        }
+        if viewMode == .editorOnly { viewMode = .split }
+        exportHTMLRequestID = UUID()
     }
 
     func confirmCloseAllDirtyTabs() -> Bool {

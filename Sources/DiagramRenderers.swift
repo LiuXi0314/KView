@@ -13,8 +13,72 @@ enum DiagramRenderers {
         "#56B6C2", "#E06C75", "#D19A66", "#7DCFFF"
       ];
 
+      function normalizeDiagramColor(raw) {
+        if (!raw) return "";
+        let c = String(raw).trim().replace(/;+$/, "").trim();
+        if (!c || /^transparent$/i.test(c) || /^none$/i.test(c)) return c.toLowerCase();
+        if (/^(?:rgb|rgba|hsl|hsla)\(/i.test(c)) return c;
+        if (/^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(c)) {
+          return c.startsWith("#") ? c : ("#" + c);
+        }
+        const stripped = c.startsWith("#") ? c.slice(1) : c;
+        if (/^[a-zA-Z]+$/.test(stripped)) return stripped.toLowerCase();
+        return "";
+      }
+
+      function pickContrastTextColor(fillColor) {
+        if (!fillColor) return "var(--heading)";
+        const c = fillColor.trim().toLowerCase();
+        let r = null, g = null, b = null;
+        if (c.startsWith("#")) {
+          const h = c.slice(1);
+          if (h.length === 3 || h.length === 4) {
+            r = parseInt(h[0] + h[0], 16);
+            g = parseInt(h[1] + h[1], 16);
+            b = parseInt(h[2] + h[2], 16);
+          } else if (h.length === 6 || h.length === 8) {
+            r = parseInt(h.slice(0, 2), 16);
+            g = parseInt(h.slice(2, 4), 16);
+            b = parseInt(h.slice(4, 6), 16);
+          }
+        } else {
+          const rgbM = c.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+          if (rgbM) { r = Number(rgbM[1]); g = Number(rgbM[2]); b = Number(rgbM[3]); }
+        }
+        if (r !== null && g !== null && b !== null) {
+          const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+          return lum > 0.58 ? "#1A202C" : "#F4F6FB";
+        }
+        const darkNames = new Set([
+          "black","navy","darkblue","mediumblue","blue","darkgreen","green","teal","darkcyan",
+          "midnightblue","indigo","purple","darkmagenta","darkred","maroon","brown","firebrick",
+          "crimson","darkslategray","darkslategrey","dimgray","dimgrey","slateblue","darkslateblue",
+          "darkolivegreen","forestgreen","seagreen","saddlebrown","sienna","rebeccapurple","blueviolet"
+        ]);
+        if (darkNames.has(c)) return "#F4F6FB";
+        return "#1A202C";
+      }
+
+      function parseMermaidStyleProps(propStr) {
+        const out = {};
+        if (!propStr) return out;
+        for (const part of propStr.split(",")) {
+          const colon = part.indexOf(":");
+          if (colon === -1) continue;
+          const k = part.slice(0, colon).trim().toLowerCase();
+          const v = part.slice(colon + 1).trim();
+          if (!v) continue;
+          if (k === "fill" || k === "background" || k === "background-color") out.fill = normalizeDiagramColor(v);
+          else if (k === "stroke") out.stroke = normalizeDiagramColor(v);
+          else if (k === "color") out.color = normalizeDiagramColor(v);
+          else if (k === "stroke-width") out.strokeWidth = v.replace(/px$/i, "").trim();
+          else if (k === "stroke-dasharray") out.dasharray = v;
+        }
+        return out;
+      }
+
       function wrapDiagramBox(badgeLabel, svgHtml) {
-        return `<div class="uml-box" data-zoom="1">
+        return `<div class="uml-box" data-zoom="1" data-badge="${escapeHtml(badgeLabel || "diagram")}">
           <div class="uml-box-header">
             <span class="uml-badge">${escapeHtml(badgeLabel || "DIAGRAM")}</span>
             <span class="uml-zoom-bar">
@@ -22,11 +86,77 @@ enum DiagramRenderers {
               <span class="uml-zval" title="重置为 100%" onclick="window.zoomDiagram(this, 0)">100%</span>
               <button class="uml-zbtn" title="放大图表" onclick="window.zoomDiagram(this, 0.2)">+</button>
               <button class="uml-zbtn" title="适应容器宽度" onclick="window.zoomDiagram(this, 'fit')">适配</button>
+              <button class="uml-zbtn" title="复制高清 PNG 到剪贴板" onclick="window.copyDiagramPNG(this)">复制图</button>
+              <button class="uml-zbtn" title="导出为独立 SVG 文件" onclick="window.exportDiagramSVG(this)">导出SVG</button>
             </span>
           </div>
           <div class="uml-svg-stage">${svgHtml}</div>
         </div>`;
       }
+
+      function buildStandaloneSVG(svgEl) {
+        const cs = getComputedStyle(document.documentElement);
+        const resolveVar = (name, fallback) => (cs.getPropertyValue(name) || "").trim() || fallback;
+        const bgColor = resolveVar("--uml-bg", "#1F232B");
+        const w = parseFloat(svgEl.getAttribute("width")) || svgEl.viewBox.baseVal.width || svgEl.getBoundingClientRect().width || 640;
+        const h = parseFloat(svgEl.getAttribute("height")) || svgEl.viewBox.baseVal.height || svgEl.getBoundingClientRect().height || 360;
+        const clone = svgEl.cloneNode(true);
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttribute("width", String(Math.ceil(w)));
+        clone.setAttribute("height", String(Math.ceil(h)));
+        clone.removeAttribute("style");
+
+        const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        bgRect.setAttribute("x", "0");
+        bgRect.setAttribute("y", "0");
+        bgRect.setAttribute("width", "100%");
+        bgRect.setAttribute("height", "100%");
+        bgRect.setAttribute("rx", "10");
+        bgRect.setAttribute("fill", bgColor);
+        clone.insertBefore(bgRect, clone.firstChild);
+
+        let xml = new XMLSerializer().serializeToString(clone);
+        xml = xml.replace(/var\((--[a-zA-Z0-9_-]+)\)/g, (_, vName) => resolveVar(vName, "#888888"));
+        return { xml, width: Math.ceil(w), height: Math.ceil(h) };
+      }
+
+      window.copyDiagramPNG = function(btn) {
+        const box = btn.closest(".uml-box");
+        const svg = box && box.querySelector(".uml-svg-stage svg");
+        if (!svg) return;
+        const { xml, width, height } = buildStandaloneSVG(svg);
+        const scale = 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = width * scale;
+        canvas.height = height * scale;
+        const ctx = canvas.getContext("2d");
+        const img = new Image();
+        const dataUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+        img.onload = function() {
+          ctx.scale(scale, scale);
+          ctx.drawImage(img, 0, 0, width, height);
+          const pngBase64 = canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.copyImage) {
+            window.webkit.messageHandlers.copyImage.postMessage(pngBase64);
+          }
+          const old = btn.textContent;
+          btn.textContent = "已复制";
+          setTimeout(() => { btn.textContent = old; }, 1200);
+        };
+        img.src = dataUrl;
+      };
+
+      window.exportDiagramSVG = function(btn) {
+        const box = btn.closest(".uml-box");
+        const svg = box && box.querySelector(".uml-svg-stage svg");
+        if (!svg) return;
+        const { xml } = buildStandaloneSVG(svg);
+        const badge = (box.getAttribute("data-badge") || "diagram")
+          .toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "diagram";
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.saveSVG) {
+          window.webkit.messageHandlers.saveSVG.postMessage({ svg: xml, name: badge + ".svg" });
+        }
+      };
 
       window.zoomDiagram = function(btn, delta) {
         const box = btn.closest(".uml-box");
@@ -185,18 +315,19 @@ enum DiagramRenderers {
         let autonumber = false;
         let msgCounter = 0;
 
-        function ensureActor(rawId, label, kind) {
+        function ensureActor(rawId, label, kind, color) {
           const clean = rawId.trim().replace(/^["']|["']$/g, "");
           const key = aliasMap.get(clean) || clean;
           if (!key) return null;
           if (!actorMap.has(key)) {
-            const obj = { id: key, label: label || key, kind: kind || "participant" };
+            const obj = { id: key, label: label || key, kind: kind || "participant", color: normalizeDiagramColor(color) };
             actorMap.set(key, obj);
             actors.push(obj);
           } else {
             const existing = actorMap.get(key);
             if (label && existing.label === key) existing.label = label;
             if (kind && existing.kind === "participant") existing.kind = kind;
+            if (color) existing.color = normalizeDiagramColor(color);
           }
           return actorMap.get(key);
         }
@@ -210,11 +341,11 @@ enum DiagramRenderers {
           }
           if (/^autonumber\b/i.test(line)) { autonumber = true; continue; }
 
-          const declAlias = line.match(/^(participant|actor|boundary|control|entity|database|collections)\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)$/i);
-          if (declAlias) { aliasMap.set(declAlias[3], declAlias[3]); ensureActor(declAlias[3], declAlias[2], declAlias[1].toLowerCase()); continue; }
+          const declAlias = line.match(/^(participant|actor|boundary|control|entity|database|collections)\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s+(#[A-Za-z0-9]+))?$/i);
+          if (declAlias) { aliasMap.set(declAlias[3], declAlias[3]); ensureActor(declAlias[3], declAlias[2], declAlias[1].toLowerCase(), declAlias[4]); continue; }
 
-          const declSimple = line.match(/^(participant|actor|boundary|control|entity|database|collections)\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s+as\s+(.+))?$/i);
-          if (declSimple) { ensureActor(declSimple[2], (declSimple[3] || declSimple[2]).trim().replace(/^["']|["']$/g, ""), declSimple[1].toLowerCase()); continue; }
+          const declSimple = line.match(/^(participant|actor|boundary|control|entity|database|collections)\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s+as\s+([^#]+?))?(?:\s+(#[A-Za-z0-9]+))?$/i);
+          if (declSimple) { ensureActor(declSimple[2], (declSimple[3] || declSimple[2]).trim().replace(/^["']|["']$/g, ""), declSimple[1].toLowerCase(), declSimple[4]); continue; }
 
           const divMatch = line.match(/^==\s*(.+?)\s*==$/);
           if (divMatch) { events.push({ kind: "divider", text: divMatch[1] }); continue; }
@@ -232,7 +363,10 @@ enum DiagramRenderers {
 
           const frameStart = line.match(/^(alt|opt|loop|par|group|critical|break|rect)\b(.*)$/i);
           if (frameStart) {
-            const f = { kind: frameStart[1].toUpperCase(), label: frameStart[2].trim(), startIdx: events.length, branches: [], endIdx: events.length };
+            const fKind = frameStart[1].toUpperCase();
+            const rawArg = frameStart[2].trim();
+            const rectCol = fKind === "RECT" ? normalizeDiagramColor(rawArg) : "";
+            const f = { kind: fKind, label: rectCol ? "" : rawArg, bgColor: rectCol, startIdx: events.length, branches: [], endIdx: events.length };
             frameStack.push(f);
             frames.push(f);
             continue;
@@ -293,21 +427,25 @@ enum DiagramRenderers {
         svg.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}" width="${Math.ceil(totalW)}" height="${Math.ceil(totalH)}">`);
         svg.push(`<defs><marker id="${uid}-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8.5" markerHeight="8.5" orient="auto"><path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>`);
 
-        // Render alt/loop/opt frames behind lifelines
+        // Render alt/loop/opt/rect frames behind lifelines
         frames.forEach((f, fi) => {
           const y1 = firstRowY + f.startIdx * rowH - 24;
           const y2 = firstRowY + (f.endIdx + 1) * rowH - 12;
           const fx = padX - 14 + (fi % 3) * 6;
           const fw = totalW - fx * 2;
           if (y2 > y1) {
-            svg.push(`<rect x="${fx}" y="${y1}" width="${fw}" height="${y2 - y1}" rx="8" fill="var(--accent)" fill-opacity="0.045" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1.15"/>`);
-            const tagText = f.label ? `${f.kind} [${f.label}]` : f.kind;
-            const tw = Math.max(54, Math.ceil(measureTextUnits(tagText) * 6.8) + 18);
-            svg.push(`<rect x="${fx}" y="${y1}" width="${tw}" height="19" rx="4" fill="var(--surface)" stroke="var(--accent)" stroke-opacity="0.55" stroke-width="1"/>`);
-            svg.push(`<text x="${fx + 9}" y="${y1 + 13}" fill="var(--accent)" font-family="SF Mono, Menlo, monospace" font-size="10.5" font-weight="600">${escapeHtml(tagText)}</text>`);
+            const fCol = f.bgColor || DIAG_PALETTE[fi % DIAG_PALETTE.length];
+            const fOp = f.bgColor ? "0.22" : "0.055";
+            svg.push(`<rect x="${fx}" y="${y1}" width="${fw}" height="${y2 - y1}" rx="8" fill="${fCol}" fill-opacity="${fOp}" stroke="${fCol}" stroke-opacity="0.55" stroke-width="1.15"/>`);
+            if (!f.bgColor || f.label) {
+              const tagText = f.label ? `${f.kind} [${f.label}]` : f.kind;
+              const tw = Math.max(54, Math.ceil(measureTextUnits(tagText) * 6.8) + 18);
+              svg.push(`<rect x="${fx}" y="${y1}" width="${tw}" height="19" rx="4" fill="var(--surface)" stroke="${fCol}" stroke-opacity="0.6" stroke-width="1"/>`);
+              svg.push(`<text x="${fx + 9}" y="${y1 + 13}" fill="${fCol}" font-family="SF Mono, Menlo, monospace" font-size="10.5" font-weight="600">${escapeHtml(tagText)}</text>`);
+            }
             for (const b of f.branches) {
               const by = firstRowY + b.idx * rowH - 18;
-              svg.push(`<line x1="${fx}" y1="${by}" x2="${fx + fw}" y2="${by}" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="4 3"/>`);
+              svg.push(`<line x1="${fx}" y1="${by}" x2="${fx + fw}" y2="${by}" stroke="${fCol}" stroke-opacity="0.5" stroke-width="1" stroke-dasharray="4 3"/>`);
               if (b.label) {
                 svg.push(`<text x="${fx + 10}" y="${by + 13}" fill="var(--muted)" font-family="SF Mono, Menlo, monospace" font-size="10.5">[${escapeHtml(b.label)}]</text>`);
               }
@@ -315,15 +453,21 @@ enum DiagramRenderers {
           }
         });
 
+        const actorKindCol = { actor: "#6FA6FF", database: "#56B6C2", control: "#C678DD", boundary: "#E5C07B", entity: "#98C379", collections: "#D19A66" };
         // Lifelines & headers/footers
-        for (const a of actors) {
+        actors.forEach((a, ai) => {
           const cx = posX.get(a.id);
+          const accent = actorKindCol[a.kind] || DIAG_PALETTE[ai % DIAG_PALETTE.length];
+          const fill = a.color || accent;
+          const fillOp = a.color ? "1" : "0.14";
+          const stroke = a.color ? a.color : accent;
+          const textFill = a.color ? pickContrastTextColor(a.color) : "var(--heading)";
           svg.push(`<line x1="${cx}" y1="${headY + headH}" x2="${cx}" y2="${footY}" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="5 4"/>`);
-          svg.push(`<rect x="${cx - colW / 2}" y="${headY}" width="${colW}" height="${headH}" rx="8" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2"/>`);
-          svg.push(`<text x="${cx}" y="${headY + 23}" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(a.label)}</text>`);
-          svg.push(`<rect x="${cx - colW / 2}" y="${footY}" width="${colW}" height="${headH}" rx="8" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2"/>`);
-          svg.push(`<text x="${cx}" y="${footY + 23}" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(a.label)}</text>`);
-        }
+          svg.push(`<rect x="${cx - colW / 2}" y="${headY}" width="${colW}" height="${headH}" rx="8" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="0.75" stroke-width="1.2"/>`);
+          svg.push(`<text x="${cx}" y="${headY + 23}" text-anchor="middle" fill="${textFill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(a.label)}</text>`);
+          svg.push(`<rect x="${cx - colW / 2}" y="${footY}" width="${colW}" height="${headH}" rx="8" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="0.75" stroke-width="1.2"/>`);
+          svg.push(`<text x="${cx}" y="${footY + 23}" text-anchor="middle" fill="${textFill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(a.label)}</text>`);
+        });
 
         // Events
         events.forEach((ev, idx) => {
@@ -366,19 +510,23 @@ enum DiagramRenderers {
         const edges = [];
         const groups = [];
         const groupStack = [];
+        const classDefs = new Map();
+        const nodeStyles = new Map();
         let startCount = 0, endCount = 0;
 
-        function ensureState(id, label, kind) {
+        function ensureState(id, label, kind, color) {
           const clean = id.trim().replace(/^["']|["']$/g, "");
           if (!clean) return null;
           if (!states.has(clean)) {
             states.set(clean, {
               id: clean, label: label || clean, kind: kind || "state",
+              color: normalizeDiagramColor(color),
               notes: [], group: groupStack.length > 0 ? groupStack[groupStack.length - 1] : null
             });
           } else {
             const st = states.get(clean);
             if (label && st.label === st.id) st.label = label;
+            if (color) st.color = normalizeDiagramColor(color);
           }
           return states.get(clean);
         }
@@ -388,9 +536,20 @@ enum DiagramRenderers {
           if (!line || /^stateDiagram(?:-v2)?\b/i.test(line) || /^@(start|end)uml\b/i.test(line)
               || line.startsWith("%%") || line.startsWith("'") || /^(?:direction|skinparam|hide|title|note\b|end\s+note)/i.test(line)) continue;
 
-          const compMatch = line.match(/^state\s+(?:"([^"]+)"\s+as\s+)?([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\{\s*$/i);
+          const cdM = line.match(/^classDef\s+([A-Za-z0-9_-]+)\s+(.+)$/i);
+          if (cdM) { classDefs.set(cdM[1], parseMermaidStyleProps(cdM[2])); continue; }
+          const stM = line.match(/^style\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)\s+(.+)$/i);
+          if (stM) { nodeStyles.set(stM[1], Object.assign({}, nodeStyles.get(stM[1]) || {}, parseMermaidStyleProps(stM[2]))); continue; }
+          const clM = line.match(/^class\s+([A-Za-z0-9_.,\s\u4e00-\u9fff-]+?)\s+([A-Za-z0-9_-]+)$/i);
+          if (clM) {
+            const props = classDefs.get(clM[2]);
+            if (props) for (const id of clM[1].split(",")) { const k = id.trim(); if (k) nodeStyles.set(k, Object.assign({}, nodeStyles.get(k) || {}, props)); }
+            continue;
+          }
+
+          const compMatch = line.match(/^state\s+(?:"([^"]+)"\s+as\s+)?([A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s+(#[A-Za-z0-9]+))?\s*\{\s*$/i);
           if (compMatch) {
-            const g = { id: "g_" + groups.length, title: compMatch[1] || compMatch[2] };
+            const g = { id: "g_" + groups.length, title: compMatch[1] || compMatch[2], color: normalizeDiagramColor(compMatch[3]) };
             groups.push(g);
             groupStack.push(g.id);
             continue;
@@ -398,8 +557,11 @@ enum DiagramRenderers {
           if (line === "}") { if (groupStack.length > 0) groupStack.pop(); continue; }
           if (line === "--") continue;
 
-          const aliasMatch = line.match(/^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)$/i);
-          if (aliasMatch) { ensureState(aliasMatch[2], aliasMatch[1], "state"); continue; }
+          const aliasMatch = line.match(/^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s+(#[A-Za-z0-9]+))?$/i);
+          if (aliasMatch) { ensureState(aliasMatch[2], aliasMatch[1], "state", aliasMatch[3]); continue; }
+
+          const stateColOnly = line.match(/^state\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)\s+(#[A-Za-z0-9]+)$/i);
+          if (stateColOnly) { ensureState(stateColOnly[1], stateColOnly[1], "state", stateColOnly[2]); continue; }
 
           const trMatch = line.match(/^(\[\*\]|[A-Za-z0-9_.\u4e00-\u9fff-]+)\s*-+>\s*(\[\*\]|[A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s*:\s*(.+))?$/);
           if (trMatch) {
@@ -470,14 +632,15 @@ enum DiagramRenderers {
         svg.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}" width="${Math.ceil(totalW)}" height="${Math.ceil(totalH)}">`);
         svg.push(`<defs><marker id="${uid}-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8.5" markerHeight="8.5" orient="auto"><path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>`);
 
-        for (const g of groups) {
+        groups.forEach((g, gi) => {
           const mem = list.filter(n => n.group === g.id);
-          if (!mem.length) continue;
+          if (!mem.length) return;
+          const gCol = g.color || DIAG_PALETTE[gi % DIAG_PALETTE.length];
           const x1 = Math.min(...mem.map(n => n.x)) - 16, y1 = Math.min(...mem.map(n => n.y)) - 30;
           const x2 = Math.max(...mem.map(n => n.x + n.w)) + 16, y2 = Math.max(...mem.map(n => n.y + n.h)) + 14;
-          svg.push(`<rect x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="12" fill="var(--accent)" fill-opacity="0.045" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="5 4"/>`);
-          svg.push(`<text x="${x1 + 12}" y="${y1 + 19}" fill="var(--muted)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11.5" font-weight="600">${escapeHtml(g.title)}</text>`);
-        }
+          svg.push(`<rect x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="12" fill="${gCol}" fill-opacity="0.065" stroke="${gCol}" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="5 4"/>`);
+          svg.push(`<text x="${x1 + 12}" y="${y1 + 19}" fill="${gCol}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11.5" font-weight="600">${escapeHtml(g.title)}</text>`);
+        });
 
         for (const e of edges) {
           const a = states.get(e.from), b = states.get(e.to);
@@ -506,24 +669,32 @@ enum DiagramRenderers {
           }
         }
 
-        for (const s of list) {
+        list.forEach((s, si) => {
           if (s.kind === "start") {
-            svg.push(`<circle cx="${s.x + 12}" cy="${s.y + 12}" r="9" fill="var(--accent)"/>`);
+            svg.push(`<circle cx="${s.x + 12}" cy="${s.y + 12}" r="9" fill="#98C379"/>`);
           } else if (s.kind === "end") {
-            svg.push(`<circle cx="${s.x + 12}" cy="${s.y + 12}" r="10" fill="none" stroke="var(--accent)" stroke-width="1.8"/><circle cx="${s.x + 12}" cy="${s.y + 12}" r="5.5" fill="var(--accent)"/>`);
+            svg.push(`<circle cx="${s.x + 12}" cy="${s.y + 12}" r="10" fill="none" stroke="#E06C75" stroke-width="1.8"/><circle cx="${s.x + 12}" cy="${s.y + 12}" r="5.5" fill="#E06C75"/>`);
           } else {
+            const st = nodeStyles.get(s.id) || {};
+            const customFill = st.fill || s.color;
+            const defaultAccent = DIAG_PALETTE[si % DIAG_PALETTE.length];
+            const fill = customFill || defaultAccent;
+            const fillOp = customFill ? "1" : "0.12";
+            const stroke = st.stroke || customFill || defaultAccent;
+            const titleFill = st.color || (customFill ? pickContrastTextColor(customFill) : "var(--heading)");
+            const noteFill = st.color || (customFill ? pickContrastTextColor(customFill) : "var(--muted)");
             svg.push(`<g transform="translate(${s.x}, ${s.y})">`);
-            svg.push(`<rect x="0" y="0" width="${s.w}" height="${s.h}" rx="12" fill="var(--surface)" stroke="var(--border)" stroke-width="1.25"/>`);
-            svg.push(`<text x="${s.w / 2}" y="${s.notes.length ? 22 : 25}" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="13" font-weight="600">${escapeHtml(s.label)}</text>`);
+            svg.push(`<rect x="0" y="0" width="${s.w}" height="${s.h}" rx="12" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="0.78" stroke-width="${st.strokeWidth || 1.25}"/>`);
+            svg.push(`<text x="${s.w / 2}" y="${s.notes.length ? 22 : 25}" text-anchor="middle" fill="${titleFill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="13" font-weight="600">${escapeHtml(s.label)}</text>`);
             if (s.notes.length) {
-              svg.push(`<line x1="0" y1="30" x2="${s.w}" y2="30" stroke="var(--border)" stroke-width="1"/>`);
+              svg.push(`<line x1="0" y1="30" x2="${s.w}" y2="30" stroke="${stroke}" stroke-opacity="0.35" stroke-width="1"/>`);
               s.notes.forEach((nt, ni) => {
-                svg.push(`<text x="12" y="${46 + ni * 18}" fill="var(--muted)" font-family="SF Mono, Menlo, monospace" font-size="11.5">${escapeHtml(nt)}</text>`);
+                svg.push(`<text x="12" y="${46 + ni * 18}" fill="${noteFill}" font-family="SF Mono, Menlo, monospace" font-size="11.5">${escapeHtml(nt)}</text>`);
               });
             }
             svg.push(`</g>`);
           }
-        }
+        });
         svg.push(`</svg>`);
         return wrapDiagramBox(badgeLabel || "STATE DIAGRAM", svg.join(""));
       }
@@ -535,10 +706,11 @@ enum DiagramRenderers {
         const edges = [];
         let curEntity = null;
 
-        function ensureEnt(name) {
+        function ensureEnt(name, color) {
           const id = name.trim().replace(/^["']|["']$/g, "");
           if (!id) return null;
-          if (!entities.has(id)) entities.set(id, { id, fields: [] });
+          if (!entities.has(id)) entities.set(id, { id, fields: [], color: normalizeDiagramColor(color) });
+          else if (color) entities.get(id).color = normalizeDiagramColor(color);
           return entities.get(id);
         }
 
@@ -551,8 +723,8 @@ enum DiagramRenderers {
             curEntity.fields.push(line.replace(/^\*\s*/, "PK "));
             continue;
           }
-          const entOpen = line.match(/^(?:entity\s+)?(?:"([^"]+)"\s+as\s+)?([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\{\s*$/i);
-          if (entOpen) { curEntity = ensureEnt(entOpen[2]); continue; }
+          const entOpen = line.match(/^(?:entity\s+)?(?:"([^"]+)"\s+as\s+)?([A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s+(#[A-Za-z0-9]+))?\s*\{\s*$/i);
+          if (entOpen) { curEntity = ensureEnt(entOpen[2], entOpen[3]); continue; }
 
           const rel = line.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s+([|o}][|o{]?(?:--|\.\.)[|o{][|o}]?)\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)(?:\s*:\s*(.+))?$/);
           if (rel) {
@@ -598,17 +770,20 @@ enum DiagramRenderers {
           svg.push(`<text x="${mx}" y="${my + 3.5}" text-anchor="middle" fill="var(--accent)" font-family="SF Mono, Menlo, monospace" font-size="10.5">${escapeHtml(lbl)}</text>`);
         }
 
-        for (const e of list) {
+        list.forEach((e, ei) => {
+          const hdrCol = e.color || DIAG_PALETTE[ei % DIAG_PALETTE.length];
+          const hdrOp = e.color ? "1" : "0.20";
+          const hdrText = e.color ? pickContrastTextColor(e.color) : "var(--heading)";
           svg.push(`<g transform="translate(${e.x}, ${e.y})">`);
-          svg.push(`<rect x="0" y="0" width="${e.w}" height="${e.h}" rx="9" fill="var(--code-bg)" stroke="var(--border)" stroke-width="1.2"/>`);
-          svg.push(`<path d="M 9 0 H ${e.w - 9} Q ${e.w} 0 ${e.w} 9 V 34 H 0 V 9 Q 0 0 9 0 Z" fill="var(--surface)"/>`);
-          svg.push(`<line x1="0" y1="34" x2="${e.w}" y2="34" stroke="var(--border)" stroke-width="1"/>`);
-          svg.push(`<text x="${e.w / 2}" y="22" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="13" font-weight="600">${escapeHtml(e.id)}</text>`);
+          svg.push(`<rect x="0" y="0" width="${e.w}" height="${e.h}" rx="9" fill="var(--code-bg)" stroke="${hdrCol}" stroke-opacity="0.65" stroke-width="1.2"/>`);
+          svg.push(`<path d="M 9 0 H ${e.w - 9} Q ${e.w} 0 ${e.w} 9 V 34 H 0 V 9 Q 0 0 9 0 Z" fill="${hdrCol}" fill-opacity="${hdrOp}"/>`);
+          svg.push(`<line x1="0" y1="34" x2="${e.w}" y2="34" stroke="${hdrCol}" stroke-opacity="0.45" stroke-width="1"/>`);
+          svg.push(`<text x="${e.w / 2}" y="22" text-anchor="middle" fill="${hdrText}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="13" font-weight="600">${escapeHtml(e.id)}</text>`);
           e.fields.forEach((f, fi) => {
             svg.push(`<text x="12" y="${52 + fi * 20}" fill="var(--text)" font-family="SF Mono, Menlo, monospace" font-size="11.5">${escapeHtml(f)}</text>`);
           });
           svg.push(`</g>`);
-        }
+        });
         svg.push(`</svg>`);
         return wrapDiagramBox(badgeLabel || "ER DIAGRAM", svg.join(""));
       }
@@ -1069,20 +1244,24 @@ enum DiagramRenderers {
         const edges = [];
         const containers = [];
         const cStack = [];
+        const classDefs = new Map();
+        const nodeStyles = new Map();
 
-        function ensureNode(id, label, stereotype, shape) {
+        function ensureNode(id, label, stereotype, shape, color) {
           const clean = id.trim().replace(/^["']|["']$/g, "");
           if (!clean) return null;
           if (!nodes.has(clean)) {
             nodes.set(clean, {
               id: clean, label: label || clean, stereotype: stereotype || "",
               shape: shape || "rect",
+              color: normalizeDiagramColor(color),
               container: cStack.length > 0 ? cStack[cStack.length - 1] : null
             });
           } else {
             const n = nodes.get(clean);
             if (label && n.label === n.id) n.label = label;
             if (stereotype && !n.stereotype) n.stereotype = stereotype;
+            if (color) n.color = normalizeDiagramColor(color);
           }
           return nodes.get(clean);
         }
@@ -1091,10 +1270,21 @@ enum DiagramRenderers {
           const line = rawLine.trim();
           if (!line || line.startsWith("%%") || line.startsWith("'") || /^(?:skinparam|title|!include|!define|LAYOUT_|SHOW_|HIDE_|left\s+to\s+right|top\s+to\s+bottom|C4\w+|architecture-beta|block-beta|requirementDiagram)/i.test(line)) continue;
 
+          const cdM = line.match(/^classDef\s+([A-Za-z0-9_-]+)\s+(.+)$/i);
+          if (cdM) { classDefs.set(cdM[1], parseMermaidStyleProps(cdM[2])); continue; }
+          const stM = line.match(/^style\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)\s+(.+)$/i);
+          if (stM) { nodeStyles.set(stM[1], Object.assign({}, nodeStyles.get(stM[1]) || {}, parseMermaidStyleProps(stM[2]))); continue; }
+          const clM = line.match(/^class\s+([A-Za-z0-9_.,\s\u4e00-\u9fff-]+?)\s+([A-Za-z0-9_-]+)$/i);
+          if (clM) {
+            const props = classDefs.get(clM[2]);
+            if (props) for (const id of clM[1].split(",")) { const k = id.trim(); if (k) nodeStyles.set(k, Object.assign({}, nodeStyles.get(k) || {}, props)); }
+            continue;
+          }
+
           // C4 syntax: Person(id, "Label", "Desc"), System(...), Container(...), Component(...), Rel(a, b, "Label")
           const c4Bound = line.match(/^(?:System_Boundary|Container_Boundary|Enterprise_Boundary|Boundary)\s*\(\s*([^,]+)\s*,\s*"([^"]+)"[^)]*\)\s*\{?/i);
           if (c4Bound) {
-            const g = { id: "c_" + containers.length, title: c4Bound[2] };
+            const g = { id: "c_" + containers.length, title: c4Bound[2], color: "" };
             containers.push(g); cStack.push(g.id); continue;
           }
           const c4Rel = line.match(/^(?:Rel|Rel_D|Rel_U|Rel_L|Rel_R|Rel_Back|BiRel)\s*\(\s*([^,]+)\s*,\s*([^,]+)\s*,\s*"([^"]*)"(?:\s*,\s*"([^"]*)")?/i);
@@ -1112,22 +1302,22 @@ enum DiagramRenderers {
             continue;
           }
 
-          // Container blocks: package/node/cloud/frame/folder/rectangle "Name" {
-          const contOpen = line.match(/^(package|node|cloud|frame|folder|rectangle|database|namespace|together|group)\s+(?:"([^"]+)"(?:\s+as\s+([A-Za-z0-9_.-]+))?|([A-Za-z0-9_.\u4e00-\u9fff-]+))\s*\{\s*$/i);
+          // Container blocks: package/node/cloud/frame/folder/rectangle "Name" #Color {
+          const contOpen = line.match(/^(package|node|cloud|frame|folder|rectangle|database|namespace|together|group)\s+(?:"([^"]+)"(?:\s+as\s+([A-Za-z0-9_.-]+))?|([A-Za-z0-9_.\u4e00-\u9fff-]+))(?:\s+(#[A-Za-z0-9]+))?\s*\{\s*$/i);
           if (contOpen) {
-            const g = { id: "c_" + containers.length, title: contOpen[2] || contOpen[4] || contOpen[1] };
+            const g = { id: "c_" + containers.length, title: contOpen[2] || contOpen[4] || contOpen[1], color: normalizeDiagramColor(contOpen[5]) };
             containers.push(g); cStack.push(g.id); continue;
           }
           if (line === "}") { if (cStack.length > 0) cStack.pop(); continue; }
 
-          // Component / UseCase / Actor / Node declarations
-          const decl = line.match(/^(component|usecase|actor|interface|node|cloud|database|artifact|frame|folder|rectangle|storage|queue|stack|card|file|object|service)\s+(?:"([^"]+)"(?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|\[([^\]]+)\](?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|\(([^)]+)\)(?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|:([^:]+):(?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|([A-Za-z0-9_.\u4e00-\u9fff-]+))(?:\s*<<([^>]+)>>)?/i);
+          // Component / UseCase / Actor / Node declarations (with optional #color)
+          const decl = line.match(/^(component|usecase|actor|interface|node|cloud|database|artifact|frame|folder|rectangle|storage|queue|stack|card|file|object|service)\s+(?:"([^"]+)"(?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|\[([^\]]+)\](?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|\(([^)]+)\)(?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|:([^:]+):(?:\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff-]+))?|([A-Za-z0-9_.\u4e00-\u9fff-]+))(?:\s*<<([^>]+)>>)?(?:\s+(#[A-Za-z0-9]+))?/i);
           if (decl) {
             const k = decl[1].toLowerCase();
             const label = decl[2] || decl[4] || decl[6] || decl[8] || decl[10];
             const id = decl[3] || decl[5] || decl[7] || decl[9] || label;
             const sh = k === "usecase" ? "ellipse" : (k === "actor" ? "actor" : (k === "database" ? "db" : "rect"));
-            ensureNode(id, label, decl[11] || (k !== "rectangle" && k !== "component" ? k : ""), sh);
+            ensureNode(id, label, decl[11] || (k !== "rectangle" && k !== "component" ? k : ""), sh, decl[12]);
             continue;
           }
 
@@ -1190,14 +1380,17 @@ enum DiagramRenderers {
         const svg = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}" width="${Math.ceil(totalW)}" height="${Math.ceil(totalH)}">`];
         svg.push(`<defs><marker id="${uid}-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8.5" markerHeight="8.5" orient="auto"><path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>`);
 
-        for (const c of containers) {
+        const containerColorMap = new Map();
+        containers.forEach((c, ci) => {
           const mem = list.filter(n => n.container === c.id);
-          if (!mem.length) continue;
+          if (!mem.length) return;
+          const cCol = c.color || DIAG_PALETTE[ci % DIAG_PALETTE.length];
+          containerColorMap.set(c.id, cCol);
           const x1 = Math.min(...mem.map(n => n.x)) - 16, y1 = Math.min(...mem.map(n => n.y)) - 30;
           const x2 = Math.max(...mem.map(n => n.x + n.w)) + 16, y2 = Math.max(...mem.map(n => n.y + n.h)) + 14;
-          svg.push(`<rect x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="12" fill="var(--accent)" fill-opacity="0.045" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="5 4"/>`);
-          svg.push(`<text x="${x1 + 12}" y="${y1 + 19}" fill="var(--muted)" font-size="11.5" font-weight="600">${escapeHtml(c.title)}</text>`);
-        }
+          svg.push(`<rect x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="12" fill="${cCol}" fill-opacity="0.065" stroke="${cCol}" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="5 4"/>`);
+          svg.push(`<text x="${x1 + 12}" y="${y1 + 19}" fill="${cCol}" font-size="11.5" font-weight="600">${escapeHtml(c.title)}</text>`);
+        });
 
         for (const e of edges) {
           const a = nodes.get(e.from), b = nodes.get(e.to);
@@ -1221,24 +1414,43 @@ enum DiagramRenderers {
           }
         }
 
-        for (const n of list) {
+        function semanticNodeAccent(n, idx) {
+          const st = (n.stereotype || "").toLowerCase();
+          if (st.includes("_ext")) return "#D19A66";
+          if (n.shape === "actor" || st.includes("person")) return "#6FA6FF";
+          if (n.shape === "db" || st.includes("db") || st.includes("database")) return "#56B6C2";
+          if (st.includes("queue")) return "#C678DD";
+          if (n.shape === "ellipse" || st.includes("usecase")) return "#98C379";
+          if (n.container && containerColorMap.has(n.container)) return containerColorMap.get(n.container);
+          return DIAG_PALETTE[idx % DIAG_PALETTE.length];
+        }
+
+        list.forEach((n, ni) => {
+          const st = nodeStyles.get(n.id) || {};
+          const customFill = st.fill || n.color;
+          const accent = semanticNodeAccent(n, ni);
+          const fill = customFill || accent;
+          const fillOp = customFill ? "1" : "0.14";
+          const stroke = st.stroke || customFill || accent;
+          const titleFill = st.color || (customFill ? pickContrastTextColor(customFill) : "var(--heading)");
+          const stereoFill = st.color || (customFill ? pickContrastTextColor(customFill) : accent);
           svg.push(`<g transform="translate(${n.x}, ${n.y})">`);
           if (n.shape === "ellipse") {
-            svg.push(`<ellipse cx="${n.w / 2}" cy="${n.h / 2}" rx="${n.w / 2}" ry="${n.h / 2}" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.3"/>`);
+            svg.push(`<ellipse cx="${n.w / 2}" cy="${n.h / 2}" rx="${n.w / 2}" ry="${n.h / 2}" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="0.82" stroke-width="${st.strokeWidth || 1.3}"/>`);
           } else if (n.shape === "db") {
-            svg.push(`<rect x="0" y="6" width="${n.w}" height="${n.h - 6}" rx="8" fill="var(--surface)" stroke="var(--border)" stroke-width="1.25"/>`);
-            svg.push(`<ellipse cx="${n.w / 2}" cy="8" rx="${n.w / 2}" ry="6" fill="var(--code-header)" stroke="var(--border)" stroke-width="1.25"/>`);
+            svg.push(`<rect x="0" y="6" width="${n.w}" height="${n.h - 6}" rx="8" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="0.82" stroke-width="${st.strokeWidth || 1.25}"/>`);
+            svg.push(`<ellipse cx="${n.w / 2}" cy="8" rx="${n.w / 2}" ry="6" fill="${fill}" fill-opacity="${customFill ? "0.9" : "0.28"}" stroke="${stroke}" stroke-opacity="0.85" stroke-width="1.25"/>`);
           } else {
-            svg.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="9" fill="var(--surface)" stroke="${n.shape === "actor" ? "var(--accent)" : "var(--border)"}" stroke-width="1.25"/>`);
+            svg.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="9" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="0.82" stroke-width="${st.strokeWidth || 1.25}"/>`);
           }
           if (n.stereotype) {
-            svg.push(`<text x="${n.w / 2}" y="18" text-anchor="middle" fill="var(--accent)" font-family="SF Mono, Menlo, monospace" font-size="10.5">«${escapeHtml(n.stereotype)}»</text>`);
-            svg.push(`<text x="${n.w / 2}" y="36" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(n.label)}</text>`);
+            svg.push(`<text x="${n.w / 2}" y="18" text-anchor="middle" fill="${stereoFill}" font-family="SF Mono, Menlo, monospace" font-size="10.5">«${escapeHtml(n.stereotype)}»</text>`);
+            svg.push(`<text x="${n.w / 2}" y="36" text-anchor="middle" fill="${titleFill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(n.label)}</text>`);
           } else {
-            svg.push(`<text x="${n.w / 2}" y="${n.h / 2 + 4.5}" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(n.label)}</text>`);
+            svg.push(`<text x="${n.w / 2}" y="${n.h / 2 + 4.5}" text-anchor="middle" fill="${titleFill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="600">${escapeHtml(n.label)}</text>`);
           }
           svg.push(`</g>`);
-        }
+        });
         svg.push(`</svg>`);
         return wrapDiagramBox(badgeLabel || "DIAGRAM", svg.join(""));
       }

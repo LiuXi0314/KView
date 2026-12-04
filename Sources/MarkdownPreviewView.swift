@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
@@ -44,7 +45,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
     let findCurrentIndex: Int
     let findCaseSensitive: Bool
     let findJumpRequestID: UUID
+    var outlineJumpHeadingIndex: Int = 0
+    var outlineJumpRequestID: UUID = UUID()
+    var exportPDFRequestID: UUID = UUID()
+    var exportHTMLRequestID: UUID = UUID()
+    var documentTitle: String = "Untitled"
     var onZoomStep: ((Double) -> Void)? = nil
+    var onToast: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -54,7 +61,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
-        config.userContentController.add(WeakScriptMessageHandler(context.coordinator), name: "copyText")
+        let weakHandler = WeakScriptMessageHandler(context.coordinator)
+        config.userContentController.add(weakHandler, name: "copyText")
+        config.userContentController.add(weakHandler, name: "copyImage")
+        config.userContentController.add(weakHandler, name: "saveSVG")
 
         let webView = ZoomablePreviewWebView(frame: .zero, configuration: config)
         webView.onZoomStep = onZoomStep
@@ -70,6 +80,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.pendingMaxWidth = maxWidth
         context.coordinator.lastAppliedZoom = previewZoom
         context.coordinator.currentBaseURL = documentBaseURL
+        context.coordinator.documentTitle = documentTitle
+        context.coordinator.onToast = onToast
+        context.coordinator.lastOutlineJumpID = outlineJumpRequestID
+        context.coordinator.lastExportPDFID = exportPDFRequestID
+        context.coordinator.lastExportHTMLID = exportHTMLRequestID
         webView.loadHTMLString(Self.resolvedHTMLTemplate, baseURL: documentBaseURL)
         return webView
     }
@@ -78,6 +93,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         if let zoomWebView = webView as? ZoomablePreviewWebView {
             zoomWebView.onZoomStep = onZoomStep
         }
+        context.coordinator.documentTitle = documentTitle
+        context.coordinator.onToast = onToast
         context.coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.resolvedHTMLTemplate)
         context.coordinator.updateTheme(theme)
         context.coordinator.updateContent(markdown, kind: fileKind, tabID: tabID)
@@ -85,6 +102,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.updateMaxWidth(maxWidth)
         context.coordinator.updateZoom(previewZoom)
         context.coordinator.updateFind(query: findQuery, index: findCurrentIndex, caseSensitive: findCaseSensitive, jumpID: findJumpRequestID)
+        context.coordinator.updateOutlineJump(index: outlineJumpHeadingIndex, jumpID: outlineJumpRequestID)
+        context.coordinator.updateExports(pdfID: exportPDFRequestID, htmlID: exportHTMLRequestID)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -92,6 +111,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var isLoaded = false
         var currentBaseURL: URL?
         var lastTabID: UUID?
+        var documentTitle: String = "Untitled"
+        var onToast: ((String) -> Void)?
         var pendingMarkdown: String = ""
         var pendingFileKind: FileKind = .markdown
         var pendingTheme: AppTheme = .dark
@@ -102,11 +123,40 @@ struct MarkdownPreviewView: NSViewRepresentable {
         private var lastScrollFraction: Double = -1
         private var lastAppliedMaxWidth: Double = -1
         private var debounceWorkItem: DispatchWorkItem?
+        var lastOutlineJumpID: UUID?
+        var lastExportPDFID: UUID?
+        var lastExportHTMLID: UUID?
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "copyText", let text = message.body as? String {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
+                onToast?("已复制到剪贴板")
+            } else if message.name == "copyImage", let base64 = message.body as? String, let data = Data(base64Encoded: base64) {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setData(data, forType: .png)
+                if let img = NSImage(data: data) {
+                    pb.writeObjects([img])
+                }
+                onToast?("已复制高清图表到剪贴板")
+            } else if message.name == "saveSVG", let dict = message.body as? [String: Any], let svg = dict["svg"] as? String {
+                let defaultName = (dict["name"] as? String) ?? "diagram.svg"
+                DispatchQueue.main.async { [weak self] in
+                    let panel = NSSavePanel()
+                    panel.title = "导出 SVG 图表"
+                    panel.allowedContentTypes = [.svg]
+                    panel.nameFieldStringValue = defaultName
+                    panel.canCreateDirectories = true
+                    if panel.runModal() == .OK, let url = panel.url {
+                        do {
+                            try svg.write(to: url, atomically: true, encoding: .utf8)
+                            self?.onToast?("已导出 SVG：\(url.lastPathComponent)")
+                        } catch {
+                            self?.onToast?("导出 SVG 失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
             }
         }
 
@@ -236,6 +286,86 @@ struct MarkdownPreviewView: NSViewRepresentable {
             let b64 = Data(query.utf8).base64EncodedString()
             webView.evaluateJavaScript("window.findInPreview('\(b64)', \(index), \(caseSensitive ? "true" : "false"));", completionHandler: nil)
         }
+
+        func updateOutlineJump(index: Int, jumpID: UUID) {
+            guard isLoaded, let webView = webView else { return }
+            guard jumpID != lastOutlineJumpID else { return }
+            lastOutlineJumpID = jumpID
+            webView.evaluateJavaScript("window.scrollToHeading(\(index));", completionHandler: nil)
+        }
+
+        func updateExports(pdfID: UUID, htmlID: UUID) {
+            guard isLoaded, let webView = webView else { return }
+            if pdfID != lastExportPDFID {
+                lastExportPDFID = pdfID
+                exportPDF(from: webView)
+            }
+            if htmlID != lastExportHTMLID {
+                lastExportHTMLID = htmlID
+                exportHTML(from: webView)
+            }
+        }
+
+        private var exportBaseName: String {
+            let raw = (documentTitle as NSString).deletingPathExtension
+            return raw.isEmpty ? "KView_Export" : raw
+        }
+
+        private func exportPDF(from webView: WKWebView) {
+            let config = WKPDFConfiguration()
+            webView.createPDF(configuration: config) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    switch result {
+                    case .success(let data):
+                        let panel = NSSavePanel()
+                        panel.title = "导出为 PDF"
+                        panel.allowedContentTypes = [.pdf]
+                        panel.nameFieldStringValue = "\(self.exportBaseName).pdf"
+                        panel.canCreateDirectories = true
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do {
+                                try data.write(to: url, options: .atomic)
+                                self.onToast?("已导出 PDF：\(url.lastPathComponent)")
+                            } catch {
+                                self.onToast?("导出 PDF 失败：\(error.localizedDescription)")
+                            }
+                        }
+                    case .failure(let err):
+                        self.onToast?("生成 PDF 失败：\(err.localizedDescription)")
+                    }
+                }
+            }
+        }
+
+        private func exportHTML(from webView: WKWebView) {
+            let escapedTitle = exportBaseName
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+            webView.evaluateJavaScript("window.getExportableHTML('\(escapedTitle)');") { [weak self] value, error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let error = error {
+                        self.onToast?("生成 HTML 失败：\(error.localizedDescription)")
+                        return
+                    }
+                    guard let html = value as? String, !html.isEmpty else { return }
+                    let panel = NSSavePanel()
+                    panel.title = "导出为独立 HTML"
+                    panel.allowedContentTypes = [.html]
+                    panel.nameFieldStringValue = "\(self.exportBaseName).html"
+                    panel.canCreateDirectories = true
+                    if panel.runModal() == .OK, let url = panel.url {
+                        do {
+                            try html.write(to: url, atomically: true, encoding: .utf8)
+                            self.onToast?("已导出 HTML：\(url.lastPathComponent)")
+                        } catch {
+                            self.onToast?("导出 HTML 失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static let resolvedHTMLTemplate: String = htmlTemplate.replacingOccurrences(
@@ -330,6 +460,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         font-weight: 600;
         line-height: 1.35;
         margin: 1.4em 0 0.65em;
+        border-radius: 6px;
+        transition: background-color 0.35s ease;
+      }
+      .heading-flash {
+        background-color: rgba(111, 166, 255, 0.22);
       }
       h1 { font-size: 1.85em; padding-bottom: 0.35em; border-bottom: 1px solid var(--border); margin-top: 0.2em; }
       h2 { font-size: 1.42em; padding-bottom: 0.25em; border-bottom: 1px solid var(--subtle-border); }
@@ -381,7 +516,26 @@ struct MarkdownPreviewView: NSViewRepresentable {
         color: var(--muted);
         text-transform: lowercase;
         user-select: none;
+        transition: opacity 0.14s ease;
       }
+      pre:hover .lang-badge { opacity: 0; }
+      pre .code-copy-btn {
+        position: absolute;
+        top: 6px;
+        right: 8px;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        cursor: pointer;
+        opacity: 0;
+        transition: opacity 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+      }
+      pre:hover .code-copy-btn { opacity: 0.95; }
+      pre .code-copy-btn:hover { border-color: var(--accent); color: var(--accent); }
       pre code {
         background: transparent;
         color: var(--code-text);
@@ -808,6 +962,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         const edges = [];
         const subgraphs = [];
         const sgStack = [];
+        const classDefs = new Map();
+        const nodeStyles = new Map();
+        const nodeClassRefs = [];
+        const linkStyles = new Map();
 
         function ensureNode(id, label, shape) {
           const cleanId = id.trim();
@@ -828,27 +986,26 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
 
         function parseNodeToken(tok) {
-          const t = tok.trim();
-          let m;
+          let t = tok.trim();
+          let inlineClass = "";
+          const clsM = t.match(/:::([A-Za-z0-9_-]+)$/);
+          if (clsM) { inlineClass = clsM[1]; t = t.slice(0, clsM.index).trim(); }
+          let m, node = null;
           if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(\[([\s\S]+?)\]\)$/))) {
-            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "pill");
+            node = ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "pill");
+          } else if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(\(([\s\S]+?)\)\)$/))) {
+            node = ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "circle");
+          } else if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\[([\s\S]+?)\]$/))) {
+            node = ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "rect");
+          } else if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(([\s\S]+?)\)$/))) {
+            node = ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "round");
+          } else if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\{([\s\S]+?)\}$/))) {
+            node = ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "diamond");
+          } else if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)$/))) {
+            node = ensureNode(m[1], null, null);
           }
-          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(\(([\s\S]+?)\)\)$/))) {
-            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "circle");
-          }
-          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\[([\s\S]+?)\]$/))) {
-            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "rect");
-          }
-          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\(([\s\S]+?)\)$/))) {
-            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "round");
-          }
-          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)\s*\{([\s\S]+?)\}$/))) {
-            return ensureNode(m[1], m[2].trim().replace(/^"|"$/g, ""), "diamond");
-          }
-          if ((m = t.match(/^([A-Za-z0-9_.\u4e00-\u9fff-]+)$/))) {
-            return ensureNode(m[1], null, null);
-          }
-          return null;
+          if (node && inlineClass) nodeClassRefs.push({ id: node.id, cls: inlineClass });
+          return node;
         }
 
         // Edge regex supporting: -.label.->, -.->|label|, -.->, -->|label|, -- label -->, -->, ==>, ---
@@ -864,15 +1021,27 @@ struct MarkdownPreviewView: NSViewRepresentable {
             dir = (d === "LR" || d === "RL") ? "LR" : "TB";
             continue;
           }
-          if (/^(?:style|classDef|class|linkStyle|click)\b/.test(line)) continue;
+          const cdM = line.match(/^classDef\s+([A-Za-z0-9_-]+)\s+(.+)$/i);
+          if (cdM) { classDefs.set(cdM[1], parseMermaidStyleProps(cdM[2])); continue; }
+          const stM = line.match(/^style\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)\s+(.+)$/i);
+          if (stM) { nodeStyles.set(stM[1], Object.assign({}, nodeStyles.get(stM[1]) || {}, parseMermaidStyleProps(stM[2]))); continue; }
+          const clM = line.match(/^class\s+([A-Za-z0-9_.,\s\u4e00-\u9fff-]+?)\s+([A-Za-z0-9_-]+)$/i);
+          if (clM) {
+            for (const id of clM[1].split(",")) { const k = id.trim(); if (k) nodeClassRefs.push({ id: k, cls: clM[2] }); }
+            continue;
+          }
+          const lsM = line.match(/^linkStyle\s+(\d+|default)\s+(.+)$/i);
+          if (lsM) { linkStyles.set(lsM[1].toLowerCase(), parseMermaidStyleProps(lsM[2])); continue; }
+          if (/^click\b/i.test(line)) continue;
 
           const sgMatch = line.match(/^subgraph\s+(.+)$/i);
           if (sgMatch) {
             let sgTitle = sgMatch[1].trim();
-            const bracketTitle = sgTitle.match(/^[A-Za-z0-9_-]+\s*\[([^\]]+)\]$/);
-            if (bracketTitle) sgTitle = bracketTitle[1].trim();
+            let sgKey = "sg_" + subgraphs.length;
+            const bracketTitle = sgTitle.match(/^([A-Za-z0-9_-]+)\s*\[([^\]]+)\]$/);
+            if (bracketTitle) { sgKey = bracketTitle[1]; sgTitle = bracketTitle[2].trim(); }
             sgTitle = sgTitle.replace(/^"|"$/g, "");
-            const sgObj = { id: "sg_" + subgraphs.length, title: sgTitle };
+            const sgObj = { id: sgKey, title: sgTitle };
             subgraphs.push(sgObj);
             sgStack.push(sgObj.id);
             continue;
@@ -1035,23 +1204,38 @@ struct MarkdownPreviewView: NSViewRepresentable {
           </marker>
         </defs>`);
 
+        // Merge classDef refs into nodeStyles (explicit `style` wins over `class`)
+        const resolvedNodeStyles = new Map();
+        for (const ref of nodeClassRefs) {
+          const props = classDefs.get(ref.cls);
+          if (props) resolvedNodeStyles.set(ref.id, Object.assign({}, resolvedNodeStyles.get(ref.id) || {}, props));
+        }
+        for (const [k, v] of nodeStyles.entries()) {
+          resolvedNodeStyles.set(k, Object.assign({}, resolvedNodeStyles.get(k) || {}, v));
+        }
+
         // Render subgraph containers behind nodes
-        for (const sg of subgraphs) {
+        const sgColorMap = new Map();
+        subgraphs.forEach((sg, si) => {
           const members = nodeList.filter(n => n.subgraph === sg.id);
-          if (members.length === 0) continue;
+          if (members.length === 0) return;
+          const sgStyle = resolvedNodeStyles.get(sg.id) || {};
+          const sgCol = sgStyle.fill || DIAG_PALETTE[si % DIAG_PALETTE.length];
+          sgColorMap.set(sg.id, sgStyle.stroke || sgCol);
           const minX = Math.min(...members.map(n => n.x)) - 16;
           const minY = Math.min(...members.map(n => n.y)) - 30;
           const maxX = Math.max(...members.map(n => n.x + n.w)) + 16;
           const maxY = Math.max(...members.map(n => n.y + n.h)) + 14;
-          svgParts.push(`<rect x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}" rx="12" fill="#7AA2F7" fill-opacity="0.045" stroke="#363B52" stroke-width="1.2" stroke-dasharray="5 4"/>`);
-          svgParts.push(`<text x="${minX + 12}" y="${minY + 18}" fill="#8B96B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600">${escapeHtml(sg.title)}</text>`);
-        }
+          const sgFillOp = sgStyle.fill ? "0.22" : "0.06";
+          svgParts.push(`<rect x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}" rx="12" fill="${sgCol}" fill-opacity="${sgFillOp}" stroke="${sgStyle.stroke || sgCol}" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="5 4"/>`);
+          svgParts.push(`<text x="${minX + 12}" y="${minY + 18}" fill="${sgStyle.color || sgStyle.stroke || sgCol}" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600">${escapeHtml(sg.title)}</text>`);
+        });
 
         // Render edges
-        for (const e of edges) {
+        edges.forEach((e, ei) => {
           const from = nodes.get(e.from);
           const to = nodes.get(e.to);
-          if (!from || !to) continue;
+          if (!from || !to) return;
 
           const ax = from.x + from.w / 2, ay = from.y + from.h / 2;
           const bx = to.x + to.w / 2, by = to.y + to.h / 2;
@@ -1079,9 +1263,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
             pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
           }
 
-          const stroke = e.dashed ? "#7AA2F7" : "#8E96B0";
-          const sw = e.thick ? "2.4" : "1.4";
-          const dashAttr = e.dashed ? ` stroke-dasharray="5 4"` : "";
+          const lStyle = linkStyles.get(String(ei)) || linkStyles.get("default") || {};
+          const stroke = lStyle.stroke || (e.dashed ? "#7AA2F7" : "#8E96B0");
+          const sw = lStyle.strokeWidth || (e.thick ? "2.4" : "1.4");
+          const dashAttr = lStyle.dasharray ? ` stroke-dasharray="${lStyle.dasharray}"` : (e.dashed ? ` stroke-dasharray="5 4"` : "");
           const markerAttr = e.noArrow ? "" : ` marker-end="url(#${uid}-${e.dashed ? "arrow-accent" : "arrow"})"`;
           svgParts.push(`<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}"${dashAttr}${markerAttr}/>`);
 
@@ -1089,29 +1274,45 @@ struct MarkdownPreviewView: NSViewRepresentable {
             const lx = (x1 + x2) / 2;
             const ly = (y1 + y2) / 2;
             const pillW = Math.max(38, Math.ceil(measureTextUnits(e.label) * 7.0) + 16);
-            svgParts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="20" rx="10" fill="#1B1D27" stroke="#31364A" stroke-width="1"/>`);
-            svgParts.push(`<text x="${lx}" y="${ly + 4}" text-anchor="middle" fill="#B6C2E8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11">${escapeHtml(e.label)}</text>`);
+            svgParts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="20" rx="10" fill="var(--code-bg)" stroke="var(--border)" stroke-width="1"/>`);
+            svgParts.push(`<text x="${lx}" y="${ly + 4}" text-anchor="middle" fill="var(--accent)" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11">${escapeHtml(e.label)}</text>`);
           }
-        }
+        });
 
         // Render nodes
         for (const n of nodeList) {
+          const st = resolvedNodeStyles.get(n.id) || {};
+          const hasCustomFill = Boolean(st.fill);
+          let defaultAccent = "";
+          if (n.shape === "diamond") defaultAccent = "#E5C07B";
+          else if (n.shape === "pill" || n.shape === "circle") defaultAccent = "#56B6C2";
+          else if (n.subgraph && sgColorMap.has(n.subgraph)) defaultAccent = sgColorMap.get(n.subgraph);
+          else if (n.shape === "round") defaultAccent = "#6FA6FF";
+
+          const fill = st.fill || (defaultAccent || "var(--surface)");
+          const fillOp = hasCustomFill ? "1" : (defaultAccent ? "0.14" : "1");
+          const stroke = st.stroke || st.fill || (defaultAccent || "var(--border)");
+          const strokeOp = (hasCustomFill || !defaultAccent) ? "1" : "0.78";
+          const sw = st.strokeWidth || "1.25";
+          const dashAttr = st.dasharray ? ` stroke-dasharray="${st.dasharray}"` : "";
+          const textFill = st.color || (hasCustomFill ? pickContrastTextColor(st.fill) : "var(--heading)");
+
           svgParts.push(`<g transform="translate(${n.x}, ${n.y})">`);
           if (n.shape === "diamond") {
             const mx = n.w / 2, my = n.h / 2;
-            svgParts.push(`<polygon points="${mx},0 ${n.w},${my} ${mx},${n.h} 0,${my}" fill="#1E212E" stroke="#454C66" stroke-width="1.25"/>`);
+            svgParts.push(`<polygon points="${mx},0 ${n.w},${my} ${mx},${n.h} 0,${my}" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="${strokeOp}" stroke-width="${sw}"${dashAttr}/>`);
           } else if (n.shape === "pill" || n.shape === "circle") {
-            svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="${n.h / 2}" fill="#1E212E" stroke="#454C66" stroke-width="1.25"/>`);
+            svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="${n.h / 2}" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="${strokeOp}" stroke-width="${sw}"${dashAttr}/>`);
           } else {
             const rx = n.shape === "round" ? 14 : 9;
-            svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="${rx}" fill="#1C1F2B" stroke="#3A4056" stroke-width="1.2"/>`);
+            svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="${rx}" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="${strokeOp}" stroke-width="${sw}"${dashAttr}/>`);
           }
 
           const lineH = 19;
           const startY = (n.h - (n.lines.length - 1) * lineH) / 2 + 4;
           n.lines.forEach((txt, idx) => {
             const y = startY + idx * lineH;
-            svgParts.push(`<text x="${n.w / 2}" y="${y}" text-anchor="middle" fill="#E6E9F4" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5">${escapeHtml(txt)}</text>`);
+            svgParts.push(`<text x="${n.w / 2}" y="${y}" text-anchor="middle" fill="${textFill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5">${escapeHtml(txt)}</text>`);
           });
           svgParts.push(`</g>`);
         }
@@ -1151,6 +1352,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         const classes = new Map();
         const aliasMap = new Map();
         const edges = [];
+        const classDefs = new Map();
+        const classStyles = new Map();
         let layoutDir = "TB";
 
         function resolveId(rawName) {
@@ -1158,7 +1361,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
           return aliasMap.get(key) || key;
         }
 
-        function ensureClass(rawId, displayName) {
+        function ensureClass(rawId, displayName, color) {
           const id = resolveId(rawId);
           if (!id) return null;
           if (!classes.has(id)) {
@@ -1166,11 +1369,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
               id,
               name: normalizeGenerics(displayName || id),
               stereotype: "",
+              color: normalizeDiagramColor(color),
               attrs: [],
               methods: []
             });
-          } else if (displayName && classes.get(id).name === id) {
-            classes.get(id).name = normalizeGenerics(displayName);
+          } else {
+            const c = classes.get(id);
+            if (displayName && c.name === id) c.name = normalizeGenerics(displayName);
+            if (color) c.color = normalizeDiagramColor(color);
           }
           return classes.get(id);
         }
@@ -1215,6 +1421,17 @@ struct MarkdownPreviewView: NSViewRepresentable {
             continue;
           }
 
+          const cdM = line.match(/^classDef\s+([A-Za-z0-9_-]+)\s+(.+)$/i);
+          if (cdM) { classDefs.set(cdM[1], parseMermaidStyleProps(cdM[2])); continue; }
+          const stM = line.match(/^style\s+([A-Za-z0-9_.\u4e00-\u9fff-]+)\s+(.+)$/i);
+          if (stM) { classStyles.set(stM[1], Object.assign({}, classStyles.get(stM[1]) || {}, parseMermaidStyleProps(stM[2]))); continue; }
+          const clM = line.match(/^class\s+([A-Za-z0-9_.,\s\u4e00-\u9fff-]+?)\s+([A-Za-z0-9_-]+)$/i);
+          if (clM && classDefs.has(clM[2])) {
+            const props = classDefs.get(clM[2]);
+            for (const id of clM[1].split(",")) { const k = id.trim(); if (k) classStyles.set(k, Object.assign({}, classStyles.get(k) || {}, props)); }
+            continue;
+          }
+
           if (currentClass) {
             if (line === "}") {
               currentClass = null;
@@ -1233,54 +1450,54 @@ struct MarkdownPreviewView: NSViewRepresentable {
             continue;
           }
 
-          const aliasDecl = line.match(/^(abstract\s+class|abstract|interface|enum|struct|record|entity|class)\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff]+)(?:\s*<<([^>]+)>>)?(?:\s+extends\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+implements\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?\s*(\{)?\s*$/i);
+          const aliasDecl = line.match(/^(abstract\s+class|abstract|interface|enum|struct|record|entity|class)\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.\u4e00-\u9fff]+)(?:\s*<<([^>]+)>>)?(?:\s+(#[A-Za-z0-9]+))?(?:\s+extends\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+implements\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+(#[A-Za-z0-9]+))?\s*(\{)?\s*$/i);
           if (aliasDecl) {
             const kind = aliasDecl[1].toLowerCase();
             const display = aliasDecl[2];
             const alias = aliasDecl[3];
             aliasMap.set(alias, alias);
-            const cls = ensureClass(alias, display);
+            const cls = ensureClass(alias, display, aliasDecl[5] || aliasDecl[8]);
             if (aliasDecl[4]) cls.stereotype = aliasDecl[4].trim();
             else if (kind === "interface") cls.stereotype = "interface";
             else if (kind.startsWith("abstract")) cls.stereotype = "abstract";
             else if (kind === "enum") cls.stereotype = "enum";
             else if (kind === "struct") cls.stereotype = "struct";
-            if (aliasDecl[5]) {
-              for (const p of aliasDecl[5].split(",")) {
+            if (aliasDecl[6]) {
+              for (const p of aliasDecl[6].split(",")) {
                 const pt = p.trim(); if (pt) { ensureClass(pt); edges.push({ left: pt, right: alias, op: "<|--", label: "", cardLeft: "", cardRight: "" }); }
               }
             }
-            if (aliasDecl[6]) {
-              for (const iface of aliasDecl[6].split(",")) {
+            if (aliasDecl[7]) {
+              for (const iface of aliasDecl[7].split(",")) {
                 const it = iface.trim(); if (it) { ensureClass(it); edges.push({ left: it, right: alias, op: "<|..", label: "", cardLeft: "", cardRight: "" }); }
               }
             }
-            if (aliasDecl[7] === "{") currentClass = cls;
+            if (aliasDecl[9] === "{") currentClass = cls;
             continue;
           }
 
-          const blockMatch = line.match(/^(abstract\s+class|abstract|interface|enum|struct|record|entity|class)\s+([A-Za-z0-9_.~<>\u4e00-\u9fff]+)(?:\s*<<([^>]+)>>)?(?:\s+extends\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+implements\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?\s*(\{)?\s*$/i);
+          const blockMatch = line.match(/^(abstract\s+class|abstract|interface|enum|struct|record|entity|class)\s+([A-Za-z0-9_.~<>\u4e00-\u9fff]+)(?:\s*<<([^>]+)>>)?(?:\s+(#[A-Za-z0-9]+))?(?:\s+extends\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+implements\s+([A-Za-z0-9_.,\s\u4e00-\u9fff]+?))?(?:\s+(#[A-Za-z0-9]+))?\s*(\{)?\s*$/i);
           if (blockMatch) {
             const kind = blockMatch[1].toLowerCase();
             const rawName = blockMatch[2];
             const baseId = rawName.replace(/[~<].*$/, "");
-            const cls = ensureClass(baseId, rawName);
+            const cls = ensureClass(baseId, rawName, blockMatch[4] || blockMatch[7]);
             if (blockMatch[3]) cls.stereotype = blockMatch[3].trim();
             else if (kind === "interface") cls.stereotype = "interface";
             else if (kind.startsWith("abstract")) cls.stereotype = "abstract";
             else if (kind === "enum") cls.stereotype = "enum";
             else if (kind === "struct") cls.stereotype = "struct";
-            if (blockMatch[4]) {
-              for (const p of blockMatch[4].split(",")) {
+            if (blockMatch[5]) {
+              for (const p of blockMatch[5].split(",")) {
                 const pt = p.trim(); if (pt) { ensureClass(pt); edges.push({ left: pt, right: baseId, op: "<|--", label: "", cardLeft: "", cardRight: "" }); }
               }
             }
-            if (blockMatch[5]) {
-              for (const iface of blockMatch[5].split(",")) {
+            if (blockMatch[6]) {
+              for (const iface of blockMatch[6].split(",")) {
                 const it = iface.trim(); if (it) { ensureClass(it); edges.push({ left: it, right: baseId, op: "<|..", label: "", cardLeft: "", cardRight: "" }); }
               }
             }
-            if (blockMatch[6] === "{") currentClass = cls;
+            if (blockMatch[8] === "{") currentClass = cls;
             continue;
           }
 
@@ -1519,19 +1736,29 @@ struct MarkdownPreviewView: NSViewRepresentable {
           }
         }
 
+        const stereoPalette = { interface: "#C678DD", abstract: "#E5C07B", enum: "#98C379", struct: "#56B6C2", record: "#56B6C2", entity: "#D19A66" };
         for (const n of nodes) {
+          const st = classStyles.get(n.id) || {};
+          const customFill = st.fill || n.color;
+          const semCol = stereoPalette[(n.stereotype || "").toLowerCase()] || "#6FA6FF";
+          const hdrFill = customFill || semCol;
+          const hdrOp = customFill ? "1" : "0.20";
+          const cardStroke = st.stroke || customFill || semCol;
+          const hdrText = st.color || (customFill ? pickContrastTextColor(customFill) : "var(--heading)");
+          const stereoText = st.color || (customFill ? pickContrastTextColor(customFill) : semCol);
+
           svgParts.push(`<g transform="translate(${n.x}, ${n.y})">`);
-          svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="10" fill="#1B1D26" stroke="#34384A" stroke-width="1.2"/>`);
-          svgParts.push(`<path d="M 10 0 H ${n.w - 10} Q ${n.w} 0 ${n.w} 10 V ${n.headerH} H 0 V 10 Q 0 0 10 0 Z" fill="#232736"/>`);
+          svgParts.push(`<rect x="0" y="0" width="${n.w}" height="${n.h}" rx="10" fill="var(--code-bg)" stroke="${cardStroke}" stroke-opacity="0.68" stroke-width="${st.strokeWidth || 1.2}"/>`);
+          svgParts.push(`<path d="M 10 0 H ${n.w - 10} Q ${n.w} 0 ${n.w} 10 V ${n.headerH} H 0 V 10 Q 0 0 10 0 Z" fill="${hdrFill}" fill-opacity="${hdrOp}"/>`);
 
           if (n.stereotype) {
-            svgParts.push(`<text x="${n.w / 2}" y="18" text-anchor="middle" fill="#7AA2F7" font-family="SF Mono, Menlo, monospace" font-size="11">«${escapeHtml(n.stereotype)}»</text>`);
-            svgParts.push(`<text x="${n.w / 2}" y="38" text-anchor="middle" fill="#EEF0F8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600">${escapeHtml(n.name)}</text>`);
+            svgParts.push(`<text x="${n.w / 2}" y="18" text-anchor="middle" fill="${stereoText}" font-family="SF Mono, Menlo, monospace" font-size="11">«${escapeHtml(n.stereotype)}»</text>`);
+            svgParts.push(`<text x="${n.w / 2}" y="38" text-anchor="middle" fill="${hdrText}" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600">${escapeHtml(n.name)}</text>`);
           } else {
-            svgParts.push(`<text x="${n.w / 2}" y="23" text-anchor="middle" fill="#EEF0F8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600">${escapeHtml(n.name)}</text>`);
+            svgParts.push(`<text x="${n.w / 2}" y="23" text-anchor="middle" fill="${hdrText}" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600">${escapeHtml(n.name)}</text>`);
           }
 
-          svgParts.push(`<line x1="0" y1="${n.headerH}" x2="${n.w}" y2="${n.headerH}" stroke="#34384A" stroke-width="1"/>`);
+          svgParts.push(`<line x1="0" y1="${n.headerH}" x2="${n.w}" y2="${n.headerH}" stroke="${cardStroke}" stroke-opacity="0.42" stroke-width="1"/>`);
 
           n.attrs.forEach((attr, idx) => {
             const y = n.headerH + 18 + idx * 20;
@@ -1577,14 +1804,20 @@ struct MarkdownPreviewView: NSViewRepresentable {
       function renderPlantUMLActivityDiagram(rawCode, badgeLabel) {
         const rawLines = rawCode.replace(/\r\n/g, "\n").split("\n");
         const lanes = [];
+        const laneColors = [];
         const laneIndex = new Map();
         let currentLane = null;
+        let skinActionBg = "";
+        let skinActionBorder = "";
 
-        function ensureLane(name) {
+        function ensureLane(name, color) {
           const clean = name.trim();
           if (!laneIndex.has(clean)) {
             laneIndex.set(clean, lanes.length);
             lanes.push(clean);
+            laneColors.push(normalizeDiagramColor(color));
+          } else if (color) {
+            laneColors[laneIndex.get(clean)] = normalizeDiagramColor(color);
           }
           return laneIndex.get(clean);
         }
@@ -1612,13 +1845,18 @@ struct MarkdownPreviewView: NSViewRepresentable {
             continue;
           }
 
+          const spBg = line.match(/^skinparam\s+ActivityBackgroundColor\s+(#[A-Za-z0-9]+|[A-Za-z]+)$/i);
+          if (spBg) { skinActionBg = normalizeDiagramColor(spBg[1]); continue; }
+          const spBd = line.match(/^skinparam\s+ActivityBorderColor\s+(#[A-Za-z0-9]+|[A-Za-z]+)$/i);
+          if (spBd) { skinActionBorder = normalizeDiagramColor(spBd[1]); continue; }
+
           if (!line || /^@(start|end)uml\b/i.test(line) || /^(?:skinparam|title|header|footer|caption|legend|endlegend|pragma|scale|note|end\s+note)\b/i.test(line) || line.startsWith("'") || line.startsWith("%%")) {
             continue;
           }
 
-          const laneMatch = line.match(/^\|(?:#[^|]+\|)?([^|]+)\|$/);
+          const laneMatch = line.match(/^\|(?:(#[A-Za-z0-9]+)\|)?([^|]+)\|$/);
           if (laneMatch) {
-            currentLane = ensureLane(laneMatch[1]);
+            currentLane = ensureLane(laneMatch[2], laneMatch[1]);
             continue;
           }
 
@@ -1722,14 +1960,16 @@ struct MarkdownPreviewView: NSViewRepresentable {
             continue;
           }
 
-          if (line.startsWith(":")) {
-            const body = line.slice(1);
+          const coloredAct = line.match(/^(#[A-Za-z0-9]+):(.*)$/);
+          if (coloredAct || line.startsWith(":")) {
+            const actColor = coloredAct ? normalizeDiagramColor(coloredAct[1]) : "";
+            const body = coloredAct ? coloredAct[2] : line.slice(1);
             const singleEnd = body.match(/^(.*?)[;；]$/);
             if (singleEnd) {
               const txt = singleEnd[1].trim();
-              currentItems().push({ kind: "action", lines: txt ? [txt] : [""], lane: currentLane ?? 0 });
+              currentItems().push({ kind: "action", lines: txt ? [txt] : [""], lane: currentLane ?? 0, color: actColor });
             } else {
-              pendingAction = { kind: "action", lines: body.trim() ? [body.trim()] : [], lane: currentLane ?? 0 };
+              pendingAction = { kind: "action", lines: body.trim() ? [body.trim()] : [], lane: currentLane ?? 0, color: actColor };
             }
             continue;
           }
@@ -1937,11 +2177,15 @@ struct MarkdownPreviewView: NSViewRepresentable {
           for (let i = 0; i < lanes.length; i++) {
             const lx = laneLeft[i];
             const lw = laneWidths[i];
-            const fillOp = i % 2 === 0 ? "0.03" : "0.06";
-            svg.push(`<rect x="${lx}" y="12" width="${lw}" height="${totalH - 24}" rx="10" fill="var(--accent)" fill-opacity="${fillOp}" stroke="var(--border)" stroke-width="1"/>`);
-            svg.push(`<path d="M ${lx + 10} 12 H ${lx + lw - 10} Q ${lx + lw} 12 ${lx + lw} 22 V 44 H ${lx} V 22 Q ${lx} 12 ${lx + 10} 12 Z" fill="var(--surface)"/>`);
-            svg.push(`<line x1="${lx}" y1="44" x2="${lx + lw}" y2="44" stroke="var(--border)" stroke-width="1"/>`);
-            svg.push(`<text x="${lx + lw / 2}" y="32" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="13" font-weight="600">${escapeHtml(lanes[i])}</text>`);
+            const customLC = laneColors[i];
+            const lCol = customLC || DIAG_PALETTE[i % DIAG_PALETTE.length];
+            const colOp = customLC ? "0.14" : "0.045";
+            const hdrOp = customLC ? "0.85" : "0.16";
+            const hdrText = customLC ? pickContrastTextColor(customLC) : "var(--heading)";
+            svg.push(`<rect x="${lx}" y="12" width="${lw}" height="${totalH - 24}" rx="10" fill="${lCol}" fill-opacity="${colOp}" stroke="${lCol}" stroke-opacity="0.42" stroke-width="1"/>`);
+            svg.push(`<path d="M ${lx + 10} 12 H ${lx + lw - 10} Q ${lx + lw} 12 ${lx + lw} 22 V 44 H ${lx} V 22 Q ${lx} 12 ${lx + 10} 12 Z" fill="${lCol}" fill-opacity="${hdrOp}"/>`);
+            svg.push(`<line x1="${lx}" y1="44" x2="${lx + lw}" y2="44" stroke="${lCol}" stroke-opacity="0.45" stroke-width="1"/>`);
+            svg.push(`<text x="${lx + lw / 2}" y="32" text-anchor="middle" fill="${hdrText}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="13" font-weight="600">${escapeHtml(lanes[i])}</text>`);
           }
         }
 
@@ -1961,27 +2205,33 @@ struct MarkdownPreviewView: NSViewRepresentable {
         for (const s of shapes) {
           if (s.kind === "start") {
             const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
-            svg.push(`<circle cx="${cx}" cy="${cy}" r="9" fill="var(--accent)"/>`);
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="9" fill="#98C379"/>`);
           } else if (s.kind === "stop") {
             const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
-            svg.push(`<circle cx="${cx}" cy="${cy}" r="10" fill="none" stroke="var(--accent)" stroke-width="1.8"/>`);
-            svg.push(`<circle cx="${cx}" cy="${cy}" r="5.5" fill="var(--accent)"/>`);
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="10" fill="none" stroke="#E06C75" stroke-width="1.8"/>`);
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="5.5" fill="#E06C75"/>`);
           } else if (s.kind === "end") {
             const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
-            svg.push(`<circle cx="${cx}" cy="${cy}" r="10" fill="var(--code-bg)" stroke="var(--accent)" stroke-width="1.8"/>`);
-            svg.push(`<path d="M ${cx - 4.5} ${cy - 4.5} L ${cx + 4.5} ${cy + 4.5} M ${cx + 4.5} ${cy - 4.5} L ${cx - 4.5} ${cy + 4.5}" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round"/>`);
+            svg.push(`<circle cx="${cx}" cy="${cy}" r="10" fill="var(--code-bg)" stroke="#E06C75" stroke-width="1.8"/>`);
+            svg.push(`<path d="M ${cx - 4.5} ${cy - 4.5} L ${cx + 4.5} ${cy + 4.5} M ${cx + 4.5} ${cy - 4.5} L ${cx - 4.5} ${cy + 4.5}" stroke="#E06C75" stroke-width="1.6" stroke-linecap="round"/>`);
           } else if (s.kind === "diamond") {
             const mx = s.x + s.w / 2, my = s.y + s.h / 2;
-            svg.push(`<polygon points="${mx},${s.y} ${s.x + s.w},${my} ${mx},${s.y + s.h} ${s.x},${my}" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.35"/>`);
+            svg.push(`<polygon points="${mx},${s.y} ${s.x + s.w},${my} ${mx},${s.y + s.h} ${s.x},${my}" fill="#E5C07B" fill-opacity="0.16" stroke="#E5C07B" stroke-width="1.35"/>`);
             svg.push(`<text x="${mx}" y="${my + 4.5}" text-anchor="middle" fill="var(--heading)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12.5" font-weight="500">${escapeHtml(s.text)}</text>`);
           } else if (s.kind === "action") {
+            const customCol = s.color || skinActionBg;
+            const laneAccent = hasLanes ? (laneColors[Math.min(s.lane, laneCount - 1)] || DIAG_PALETTE[Math.min(s.lane, laneCount - 1) % DIAG_PALETTE.length]) : "";
+            const boxFill = customCol || "var(--surface)";
+            const boxStroke = skinActionBorder || customCol || laneAccent || "var(--border)";
+            const primaryText = customCol ? pickContrastTextColor(customCol) : "var(--heading)";
+            const subText = customCol ? pickContrastTextColor(customCol) : "var(--muted)";
             svg.push(`<g transform="translate(${s.x}, ${s.y})">`);
-            svg.push(`<rect x="0" y="0" width="${s.w}" height="${s.h}" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2"/>`);
+            svg.push(`<rect x="0" y="0" width="${s.w}" height="${s.h}" rx="10" fill="${boxFill}" stroke="${boxStroke}" stroke-opacity="0.82" stroke-width="1.25"/>`);
             const lineH = 20;
             const startY = (s.h - (s.lines.length - 1) * lineH) / 2 + 4.5;
             s.lines.forEach((txt, i) => {
               const weight = (i === 0 && s.lines.length > 1) ? "600" : "400";
-              const fill = (i === 0) ? "var(--heading)" : "var(--muted)";
+              const fill = (i === 0) ? primaryText : subText;
               const sz = (i === 0) ? "12.5" : "11.5";
               svg.push(`<text x="${s.w / 2}" y="${startY + i * lineH}" text-anchor="middle" fill="${fill}" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="${sz}" font-weight="${weight}">${escapeHtml(txt)}</text>`);
             });
@@ -2026,7 +2276,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
             } else {
               const badge = lang ? `<span class="lang-badge">${escapeHtml(lang)}</span>` : "";
               const highlighted = highlightCode(rawBlock, lang);
-              html.push(`<pre>${badge}<code>${highlighted}</code></pre>`);
+              html.push(`<pre>${badge}<button class="code-copy-btn" title="复制代码" onclick="window.copyCodeBlock(this)">复制</button><code>${highlighted}</code></pre>`);
             }
             continue;
           }
@@ -2613,6 +2863,42 @@ struct MarkdownPreviewView: NSViewRepresentable {
 
       window.setTheme = function(theme) {
         document.documentElement.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+      };
+
+      window.copyCodeBlock = function(btn) {
+        const pre = btn.closest("pre");
+        const code = pre && pre.querySelector("code");
+        if (!code) return;
+        const text = code.textContent || "";
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.copyText) {
+          window.webkit.messageHandlers.copyText.postMessage(text);
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+        const old = btn.textContent;
+        btn.textContent = "已复制";
+        setTimeout(() => { btn.textContent = old; }, 1200);
+      };
+
+      window.scrollToHeading = function(idx) {
+        const hs = document.querySelectorAll("#content h1, #content h2, #content h3, #content h4, #content h5, #content h6");
+        if (!hs || idx < 0 || idx >= hs.length) return;
+        const el = hs[idx];
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.remove("heading-flash");
+        void el.offsetWidth;
+        el.classList.add("heading-flash");
+        setTimeout(() => el.classList.remove("heading-flash"), 1200);
+      };
+
+      window.getExportableHTML = function(title) {
+        const themeAttr = document.documentElement.getAttribute("data-theme") || "dark";
+        const styleEl = document.querySelector("style");
+        const css = styleEl ? styleEl.textContent : "";
+        const contentEl = document.getElementById("content");
+        const clone = contentEl ? contentEl.cloneNode(true) : document.createElement("article");
+        clone.querySelectorAll(".uml-zoom-bar, .code-copy-btn, .tree-toolbar, .tree-path-btn, .pair-jump-pill").forEach(el => el.remove());
+        return `<!DOCTYPE html>\n<html lang="zh-CN" data-theme="${themeAttr}">\n<head>\n<meta charset="UTF-8" />\n<meta name="viewport" content="width=device-width, initial-scale=1.0" />\n<title>${escapeHtml(title || "KView Export")}</title>\n<style>${css}</style>\n</head>\n<body>\n<article id="content" style="max-width:960px">${clone.innerHTML}</article>\n</body>\n</html>`;
       };
     </script>
     </body>

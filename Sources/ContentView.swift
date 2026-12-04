@@ -45,6 +45,11 @@ struct ContentView: View {
             }
             .background(p.editorBg)
 
+            if state.isQuickOpenVisible {
+                QuickOpenView(state: state)
+                    .zIndex(20)
+            }
+
             if state.isDropTargeted {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(p.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
@@ -228,6 +233,21 @@ struct ContentView: View {
                                 widthControlPopover
                             }
                         }
+
+                        Menu {
+                            Button("导出为 PDF… (⇧⌘E)") { state.exportPreviewAsPDF() }
+                            Button("导出为独立 HTML…") { state.exportPreviewAsHTML() }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(p.textSecondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .frame(width: 24)
+                        .help("导出文档 (PDF / HTML)")
                     }
 
                     if !state.currentFileKind.isImage {
@@ -420,6 +440,8 @@ struct ContentView: View {
             findMatchRanges: state.isFindBarVisible ? state.findMatchRanges : [],
             findActiveRange: state.activeFindRange,
             findJumpRequestID: state.findJumpRequestID,
+            outlineJumpRange: state.outlineJumpTargetRange,
+            outlineJumpRequestID: state.outlineJumpRequestID,
             onScroll: { fraction in
                 state.scrollFraction = fraction
             },
@@ -611,8 +633,16 @@ struct ContentView: View {
             findCurrentIndex: state.findCurrentIndex,
             findCaseSensitive: state.findCaseSensitive,
             findJumpRequestID: state.findJumpRequestID,
+            outlineJumpHeadingIndex: state.outlineJumpHeadingIndex,
+            outlineJumpRequestID: state.outlineJumpRequestID,
+            exportPDFRequestID: state.exportPDFRequestID,
+            exportHTMLRequestID: state.exportHTMLRequestID,
+            documentTitle: state.displayFileName,
             onZoomStep: { delta in
                 state.stepPreviewZoom(by: delta)
+            },
+            onToast: { msg in
+                state.showToast(msg)
             }
         )
     }
