@@ -35,7 +35,7 @@ enum SyntaxHighlighter {
         switch fileKind {
         case .code(let rawLang):
             highlightCode(storage: storage, text: text, fullRange: fullRange, language: rawLang, palette: theme.palette)
-        case .markdown, .image:
+        case .markdown, .image, .pdf:
             break
         }
 

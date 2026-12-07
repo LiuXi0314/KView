@@ -47,11 +47,12 @@ struct MarkdownPreviewView: NSViewRepresentable {
     let findJumpRequestID: UUID
     var outlineJumpHeadingIndex: Int = 0
     var outlineJumpRequestID: UUID = UUID()
-    var exportPDFRequestID: UUID = UUID()
-    var exportHTMLRequestID: UUID = UUID()
+    var exportPDFRequestID: UUID? = nil
+    var exportHTMLRequestID: UUID? = nil
     var documentTitle: String = "Untitled"
     var onZoomStep: ((Double) -> Void)? = nil
     var onToast: ((String) -> Void)? = nil
+    var onConsumeExport: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -82,9 +83,16 @@ struct MarkdownPreviewView: NSViewRepresentable {
         context.coordinator.currentBaseURL = documentBaseURL
         context.coordinator.documentTitle = documentTitle
         context.coordinator.onToast = onToast
+        context.coordinator.onConsumeExport = onConsumeExport
         context.coordinator.lastOutlineJumpID = outlineJumpRequestID
-        context.coordinator.lastExportPDFID = exportPDFRequestID
-        context.coordinator.lastExportHTMLID = exportHTMLRequestID
+        if let pdfID = exportPDFRequestID {
+            context.coordinator.lastExportPDFID = pdfID
+            context.coordinator.pendingExportPDF = true
+        }
+        if let htmlID = exportHTMLRequestID {
+            context.coordinator.lastExportHTMLID = htmlID
+            context.coordinator.pendingExportHTML = true
+        }
         webView.loadHTMLString(Self.resolvedHTMLTemplate, baseURL: documentBaseURL)
         return webView
     }
@@ -95,6 +103,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
         context.coordinator.documentTitle = documentTitle
         context.coordinator.onToast = onToast
+        context.coordinator.onConsumeExport = onConsumeExport
         context.coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.resolvedHTMLTemplate)
         context.coordinator.updateTheme(theme)
         context.coordinator.updateContent(markdown, kind: fileKind, tabID: tabID)
@@ -113,6 +122,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var lastTabID: UUID?
         var documentTitle: String = "Untitled"
         var onToast: ((String) -> Void)?
+        var onConsumeExport: (() -> Void)?
         var pendingMarkdown: String = ""
         var pendingFileKind: FileKind = .markdown
         var pendingTheme: AppTheme = .dark
@@ -126,6 +136,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var lastOutlineJumpID: UUID?
         var lastExportPDFID: UUID?
         var lastExportHTMLID: UUID?
+        var pendingExportPDF: Bool = false
+        var pendingExportHTML: Bool = false
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "copyText", let text = message.body as? String {
@@ -176,6 +188,20 @@ struct MarkdownPreviewView: NSViewRepresentable {
             applyThemeNow(pendingTheme)
             applyMaxWidthNow(pendingMaxWidth)
             renderNow(pendingMarkdown, kind: pendingFileKind)
+            if pendingExportPDF || pendingExportHTML {
+                let runPDF = pendingExportPDF
+                let runHTML = pendingExportHTML
+                pendingExportPDF = false
+                pendingExportHTML = false
+                DispatchQueue.main.async { [weak self] in
+                    self?.onConsumeExport?()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self, weak webView] in
+                    guard let self = self, let webView = webView else { return }
+                    if runPDF { self.exportPDF(from: webView) }
+                    if runHTML { self.exportHTML(from: webView) }
+                }
+            }
         }
 
         func webView(
@@ -225,7 +251,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
             case .code(let lang):
                 let escapedLang = lang.replacingOccurrences(of: "'", with: "")
                 webView.evaluateJavaScript("window.updateContent('\(base64)', 'code', '\(escapedLang)');", completionHandler: nil)
-            case .image:
+            case .image, .pdf:
                 break
             }
         }
@@ -294,15 +320,30 @@ struct MarkdownPreviewView: NSViewRepresentable {
             webView.evaluateJavaScript("window.scrollToHeading(\(index));", completionHandler: nil)
         }
 
-        func updateExports(pdfID: UUID, htmlID: UUID) {
-            guard isLoaded, let webView = webView else { return }
-            if pdfID != lastExportPDFID {
+        func updateExports(pdfID: UUID?, htmlID: UUID?) {
+            var consumed = false
+            if let pdfID = pdfID, pdfID != lastExportPDFID {
                 lastExportPDFID = pdfID
-                exportPDF(from: webView)
+                if isLoaded, let webView = webView {
+                    consumed = true
+                    exportPDF(from: webView)
+                } else {
+                    pendingExportPDF = true
+                }
             }
-            if htmlID != lastExportHTMLID {
+            if let htmlID = htmlID, htmlID != lastExportHTMLID {
                 lastExportHTMLID = htmlID
-                exportHTML(from: webView)
+                if isLoaded, let webView = webView {
+                    consumed = true
+                    exportHTML(from: webView)
+                } else {
+                    pendingExportHTML = true
+                }
+            }
+            if consumed {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onConsumeExport?()
+                }
             }
         }
 
@@ -876,7 +917,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         function stash(html) {
           const id = tokens.length;
           tokens.push(html);
-          return `\u0000TOK${id}\u0000`;
+          return `\u0000\u0002kvt_${id}_\u0003\u0000`;
         }
 
         if (["python", "py", "bash", "sh", "zsh", "shell", "command", "yaml", "yml", "toml", "ini", "conf", "env", "rb", "ruby"].includes(l)) {
@@ -896,14 +937,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
         if (["html", "htm", "xml", "svg", "vue", "svelte"].includes(l)) {
           code = code.replace(/(&lt;\/?)([A-Za-z][A-Za-z0-9:-]*)/g, '$1<span class="tok-tag">$2</span>');
           code = code.replace(/\b([a-zA-Z-:]+)(?==)/g, '<span class="tok-prop">$1</span>');
-          return code.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)]);
+          return code.replace(/\u0000\u0002kvt_(\d+)_\u0003\u0000/g, (_, idx) => tokens[Number(idx)]);
         }
 
         if (["yaml", "yml", "toml", "ini", "conf", "env"].includes(l)) {
           code = code.replace(/^(\s*)([A-Za-z0-9_.-]+)(\s*[:=])/gm, '$1<span class="tok-prop">$2</span>$3');
           code = code.replace(/\b(true|false|null|yes|no)\b/gi, '<span class="tok-kw">$1</span>');
           code = code.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
-          return code.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)]);
+          return code.replace(/\u0000\u0002kvt_(\d+)_\u0003\u0000/g, (_, idx) => tokens[Number(idx)]);
         }
 
         const kwMap = {
@@ -931,8 +972,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         const key = alias[l] || l;
 
         if (key === "json") {
-          code = code.replace(/(\u0000TOK\d+\u0000)(\s*:)/g, (m, tok, colon) => {
-            const idx = Number(tok.replace(/\u0000TOK|\u0000/g, ""));
+          code = code.replace(/(\u0000\u0002kvt_\d+_\u0003\u0000)(\s*:)/g, (m, tok, colon) => {
+            const idx = Number(tok.replace(/\u0000\u0002kvt_|_\u0003\u0000/g, ""));
             tokens[idx] = tokens[idx].replace('tok-str', 'tok-prop');
             return tok + colon;
           });
@@ -949,7 +990,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
           code = code.replace(/\b([a-z_][A-Za-z0-9_]*)(?=\s*\()/g, '<span class="tok-fn">$1</span>');
         }
 
-        return code.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)]);
+        return code.replace(/\u0000\u0002kvt_(\d+)_\u0003\u0000/g, (_, idx) => tokens[Number(idx)]);
       }
 
       __DIAGRAM_RENDERERS_SCRIPT__
@@ -2259,12 +2300,15 @@ struct MarkdownPreviewView: NSViewRepresentable {
             continue;
           }
 
-          const fenceMatch = line.match(/^```([^\s`]*)\s*$/);
+          const fenceMatch = line.match(/^(`{3,}|~{3,})([^\s`~]*)\s*$/);
           if (fenceMatch) {
-            const lang = fenceMatch[1] || "";
+            const fenceChar = fenceMatch[1][0];
+            const fenceLen = fenceMatch[1].length;
+            const closeRe = new RegExp(`^${fenceChar === "~" ? "~" : "`"}{${fenceLen},}\\s*$`);
+            const lang = fenceMatch[2] || "";
             const codeLines = [];
             i++;
-            while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+            while (i < lines.length && !closeRe.test(lines[i])) {
               codeLines.push(lines[i]);
               i++;
             }
@@ -2355,7 +2399,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
           while (
             i < lines.length &&
             !/^\s*$/.test(lines[i]) &&
-            !/^```/.test(lines[i]) &&
+            !/^(`{3,}|~{3,})/.test(lines[i]) &&
             !/^#{1,6}\s+/.test(lines[i]) &&
             !/^\s*>\s?/.test(lines[i]) &&
             !/^\s*[-*+]\s+/.test(lines[i]) &&
@@ -2881,7 +2925,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
       };
 
       window.scrollToHeading = function(idx) {
-        const hs = document.querySelectorAll("#content h1, #content h2, #content h3, #content h4, #content h5, #content h6");
+        const hs = document.querySelectorAll("#content > h1, #content > h2, #content > h3, #content > h4, #content > h5, #content > h6");
         if (!hs || idx < 0 || idx >= hs.length) return;
         const el = hs[idx];
         el.scrollIntoView({ behavior: "smooth", block: "center" });

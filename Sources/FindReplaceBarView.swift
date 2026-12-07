@@ -105,6 +105,7 @@ struct FindReplaceBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("展开/收起替换栏")
+                .accessibilityLabel(Text("展开或收起替换栏"))
 
                 HStack(spacing: 4) {
                     SearchField(
@@ -157,6 +158,7 @@ struct FindReplaceBarView: View {
                 .buttonStyle(.plain)
                 .disabled(state.findMatchRanges.isEmpty)
                 .help("上一个匹配 (⇧⌘G / ⇧↩)")
+                .accessibilityLabel(Text("上一个匹配"))
 
                 Button {
                     state.findNext()
@@ -170,6 +172,7 @@ struct FindReplaceBarView: View {
                 .buttonStyle(.plain)
                 .disabled(state.findMatchRanges.isEmpty)
                 .help("下一个匹配 (⌘G / ↩)")
+                .accessibilityLabel(Text("下一个匹配"))
 
                 Button {
                     state.closeFindBar()
@@ -182,6 +185,7 @@ struct FindReplaceBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("关闭查找 (Esc)")
+                .accessibilityLabel(Text("关闭查找"))
             }
 
             // Replace row
@@ -242,16 +246,19 @@ struct FindReplaceBarView: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(p.headerBg)
-                .shadow(color: Color.black.opacity(state.theme.isDark ? 0.42 : 0.14), radius: 12, y: 4)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(p.hairline, lineWidth: 1)
-                )
+            ZStack {
+                VisualEffectBackground(material: .popover, blendingMode: .withinWindow)
+                p.headerBg.opacity(state.theme.isDark ? 0.74 : 0.80)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .shadow(color: Color.black.opacity(state.theme.isDark ? 0.44 : 0.16), radius: 14, y: 5)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(p.hairline, lineWidth: 1)
+            )
         )
     }
 

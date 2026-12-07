@@ -131,7 +131,7 @@ struct KViewApp: App {
             }
 
             CommandMenu("视图") {
-                Button("切换左侧目录") {
+                Button(state.isSidebarVisible ? "隐藏侧边栏" : "显示侧边栏") {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         state.isSidebarVisible.toggle()
                     }
@@ -144,6 +144,11 @@ struct KViewApp: App {
                     }
                 }
                 .keyboardShortcut("o", modifiers: [.command, .option])
+
+                Button(state.showLineNumbers ? "隐藏行号" : "显示行号") {
+                    state.toggleLineNumbers()
+                }
+                .keyboardShortcut("l", modifiers: [.command, .option])
 
                 Button("切换深色 / 浅色外观") {
                     withAnimation(.easeInOut(duration: 0.16)) {

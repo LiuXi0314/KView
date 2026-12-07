@@ -27,6 +27,7 @@ swiftc \
     -framework SwiftUI \
     -framework AppKit \
     -framework WebKit \
+    -framework PDFKit \
     -framework UniformTypeIdentifiers \
     -framework Combine \
     -framework CoreServices \
@@ -91,6 +92,7 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
                 <string>public.plain-text</string>
                 <string>public.source-code</string>
                 <string>public.image</string>
+                <string>com.adobe.pdf</string>
             </array>
         </dict>
     </array>

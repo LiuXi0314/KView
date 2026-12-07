@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import PDFKit
 import SwiftUI
 
 enum ViewMode: String, CaseIterable, Identifiable {
@@ -46,18 +47,30 @@ enum FileKind: Equatable {
     case markdown
     case code(language: String)
     case image
+    case pdf
 
     var displayLabel: String {
         switch self {
         case .markdown: return "Markdown"
         case .code(let lang): return lang.isEmpty ? "纯文本" : lang.uppercased()
         case .image: return "图片"
+        case .pdf: return "PDF"
         }
     }
 
     var isImage: Bool {
         if case .image = self { return true }
         return false
+    }
+
+    var isPDF: Bool {
+        if case .pdf = self { return true }
+        return false
+    }
+
+    /// Non-text binary media (images, PDFs) rendered by dedicated native viewers
+    var isBinaryMedia: Bool {
+        isImage || isPDF
     }
 
     var isCode: Bool {
@@ -86,6 +99,9 @@ enum FileKind: Equatable {
         let ext = url.pathExtension.lowercased()
         let name = url.lastPathComponent.lowercased()
 
+        if pdfExtensions.contains(ext) {
+            return .pdf
+        }
         if imageExtensions.contains(ext) {
             return .image
         }
@@ -107,6 +123,10 @@ enum FileKind: Equatable {
 
     static let markdownExtensions: Set<String> = [
         "md", "markdown", "mdown", "mkd", "mdx"
+    ]
+
+    static let pdfExtensions: Set<String> = [
+        "pdf"
     ]
 
     static let imageExtensions: Set<String> = [
@@ -218,8 +238,8 @@ final class AppState: ObservableObject {
     @Published var outlineJumpTargetRange: NSRange? = nil
     @Published var outlineJumpHeadingIndex: Int = 0
     @Published var outlineJumpRequestID: UUID = UUID()
-    @Published var exportPDFRequestID: UUID = UUID()
-    @Published var exportHTMLRequestID: UUID = UUID()
+    @Published var exportPDFRequestID: UUID? = nil
+    @Published var exportHTMLRequestID: UUID? = nil
     @Published var isFindBarVisible: Bool = false
     @Published var isReplaceVisible: Bool = false
     @Published var findQuery: String = "" {
@@ -254,7 +274,16 @@ final class AppState: ObservableObject {
     @Published var previewZoom: Double = 1.0 {
         didSet { UserDefaults.standard.set(previewZoom, forKey: "kview.previewZoom") }
     }
+    @Published var showLineNumbers: Bool = false {
+        didSet { UserDefaults.standard.set(showLineNumbers, forKey: "kview.showLineNumbers") }
+    }
 
+    @Published var isPDFSearchVisible: Bool = false
+    @Published var pdfSearchFocusID: UUID = UUID()
+    @Published var pdfSearchNextID: UUID = UUID()
+    @Published var pdfSearchPrevID: UUID = UUID()
+
+    private var pdfDocuments: [UUID: PDFDocument] = [:]
     private var statusClearTask: Task<Void, Never>?
     private var sidebarScanTask: Task<Void, Never>?
     private var directoryWatcher: DirectoryWatcher?
@@ -283,6 +312,9 @@ final class AppState: ObservableObject {
         if savedZoom >= 0.5 && savedZoom <= 3.0 {
             self.previewZoom = savedZoom
         }
+        if defaults.object(forKey: "kview.showLineNumbers") != nil {
+            self.showLineNumbers = defaults.bool(forKey: "kview.showLineNumbers")
+        }
 
         appActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -305,6 +337,11 @@ final class AppState: ObservableObject {
     func toggleTheme() {
         theme = theme.isDark ? .light : .dark
         showToast("已切换为\(theme.label)模式")
+    }
+
+    func toggleLineNumbers() {
+        showLineNumbers.toggle()
+        showToast(showLineNumbers ? "已显示行号" : "已隐藏行号")
     }
 
     func applyAppAppearance() {
@@ -394,6 +431,8 @@ final class AppState: ObservableObject {
         let target = tabs[idx]
         if !confirmDiscardIfNeeded(for: target) { return }
 
+        pdfDocuments.removeValue(forKey: target.id)
+
         if tabs.count == 1 {
             let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
             tabs = [empty]
@@ -454,6 +493,7 @@ final class AppState: ObservableObject {
             }
             idsToRemove.insert(tab.id)
         }
+        for id in idsToRemove { pdfDocuments.removeValue(forKey: id) }
         tabs.removeAll { idsToRemove.contains($0.id) }
         if tabs.isEmpty {
             let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
@@ -699,15 +739,26 @@ final class AppState: ObservableObject {
         alert.messageText = "确定将「\(url.lastPathComponent)」移到废纸篓？"
         alert.informativeText = "可在系统废纸篓中恢复。"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "移到废纸篓")
-        alert.addButton(withTitle: "取消")
+        let deleteBtn = alert.addButton(withTitle: "移到废纸篓")
+        deleteBtn.hasDestructiveAction = true
+        deleteBtn.keyEquivalent = ""
+        let cancelBtn = alert.addButton(withTitle: "取消")
+        cancelBtn.keyEquivalent = "\r"
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            if let idx = tabs.firstIndex(where: { $0.fileURL == url }) {
-                tabs[idx].isDirty = false
-                closeTab(tabs[idx].id)
+            let stdPath = url.standardizedFileURL.path
+            let folderPrefix = stdPath.hasSuffix("/") ? stdPath : stdPath + "/"
+            let affectedIDs = tabs.compactMap { tab -> UUID? in
+                guard let tabURL = tab.fileURL?.standardizedFileURL else { return nil }
+                return (tabURL.path == stdPath || tabURL.path.hasPrefix(folderPrefix)) ? tab.id : nil
+            }
+            for id in affectedIDs {
+                if let idx = tabs.firstIndex(where: { $0.id == id }) {
+                    tabs[idx].isDirty = false
+                    closeTab(id)
+                }
             }
             refreshSidebar()
             showToast("已移到废纸篓：\(url.lastPathComponent)")
@@ -734,6 +785,21 @@ final class AppState: ObservableObject {
         }
         if viewMode == .editorOnly { viewMode = .split }
         exportHTMLRequestID = UUID()
+    }
+
+    func pdfDocument(for tabID: UUID, url: URL) -> PDFDocument? {
+        if let cached = pdfDocuments[tabID] {
+            return cached
+        }
+        guard let doc = PDFDocument(url: url) else { return nil }
+        pdfDocuments[tabID] = doc
+        return doc
+    }
+
+    func markPDFDirty(tabID: UUID) {
+        if let idx = tabs.firstIndex(where: { $0.id == tabID }), !tabs[idx].isDirty {
+            tabs[idx].isDirty = true
+        }
     }
 
     func confirmCloseAllDirtyTabs() -> Bool {
@@ -815,7 +881,7 @@ final class AppState: ObservableObject {
     }
 
     func stepPreviewZoom(by delta: Double) {
-        if currentFileKind.isImage {
+        if currentFileKind.isBinaryMedia {
             imageFitToWindow = false
             imageZoom = min(max(imageZoom + delta, 0.2), 4.0)
             return
@@ -825,30 +891,32 @@ final class AppState: ObservableObject {
     }
 
     func zoomInPreview() {
-        if currentFileKind.isImage {
+        if currentFileKind.isBinaryMedia {
             imageFitToWindow = false
             imageZoom = min(4.0, round((imageZoom + 0.2) * 10) / 10)
-            showToast("图片缩放：\(Int(round(imageZoom * 100)))%")
+            let label = currentFileKind.isPDF ? "PDF 缩放" : "图片缩放"
+            showToast("\(label)：\(Int(round(imageZoom * 100)))%")
             return
         }
         setPreviewZoom(previewZoom + 0.1, showFeedback: true)
     }
 
     func zoomOutPreview() {
-        if currentFileKind.isImage {
+        if currentFileKind.isBinaryMedia {
             imageFitToWindow = false
             imageZoom = max(0.2, round((imageZoom - 0.2) * 10) / 10)
-            showToast("图片缩放：\(Int(round(imageZoom * 100)))%")
+            let label = currentFileKind.isPDF ? "PDF 缩放" : "图片缩放"
+            showToast("\(label)：\(Int(round(imageZoom * 100)))%")
             return
         }
         setPreviewZoom(previewZoom - 0.1, showFeedback: true)
     }
 
     func resetPreviewZoom() {
-        if currentFileKind.isImage {
+        if currentFileKind.isBinaryMedia {
             imageFitToWindow = true
             imageZoom = 1.0
-            showToast("图片已适应窗口")
+            showToast(currentFileKind.isPDF ? "PDF 已适应窗口" : "图片已适应窗口")
             return
         }
         setPreviewZoom(1.0, showFeedback: true)
@@ -904,7 +972,12 @@ final class AppState: ObservableObject {
     }
 
     func openFindBar(showReplace: Bool = false) {
-        guard !currentFileKind.isImage else { return }
+        if currentFileKind.isPDF {
+            isPDFSearchVisible = true
+            pdfSearchFocusID = UUID()
+            return
+        }
+        guard !currentFileKind.isBinaryMedia else { return }
         isFindBarVisible = true
         if showReplace { isReplaceVisible = true }
         findFocusRequestID = UUID()
@@ -913,12 +986,13 @@ final class AppState: ObservableObject {
 
     func closeFindBar() {
         isFindBarVisible = false
+        isPDFSearchVisible = false
         findMatchRanges = []
         findCurrentIndex = 0
     }
 
     func recomputeFindMatches(resetIndex: Bool) {
-        guard isFindBarVisible, !findQuery.isEmpty, !currentFileKind.isImage else {
+        guard isFindBarVisible, !findQuery.isEmpty, !currentFileKind.isBinaryMedia else {
             findMatchRanges = []
             findCurrentIndex = 0
             return
@@ -962,6 +1036,11 @@ final class AppState: ObservableObject {
     }
 
     func findNext() {
+        if currentFileKind.isPDF {
+            if !isPDFSearchVisible { openFindBar(showReplace: false); return }
+            pdfSearchNextID = UUID()
+            return
+        }
         if !isFindBarVisible { openFindBar(showReplace: false); return }
         guard !findMatchRanges.isEmpty else { return }
         findCurrentIndex = (findCurrentIndex + 1) % findMatchRanges.count
@@ -969,6 +1048,11 @@ final class AppState: ObservableObject {
     }
 
     func findPrevious() {
+        if currentFileKind.isPDF {
+            if !isPDFSearchVisible { openFindBar(showReplace: false); return }
+            pdfSearchPrevID = UUID()
+            return
+        }
         if !isFindBarVisible { openFindBar(showReplace: false); return }
         guard !findMatchRanges.isEmpty else { return }
         findCurrentIndex = (findCurrentIndex - 1 + findMatchRanges.count) % findMatchRanges.count
@@ -1031,12 +1115,12 @@ final class AppState: ObservableObject {
     }
 
     func formatCurrentCode(sortKeysOverride: Bool? = nil) {
-        guard !currentFileKind.isImage else { return }
+        guard !currentFileKind.isBinaryMedia else { return }
         var lang: String
         switch currentFileKind {
         case .markdown: lang = "md"
         case .code(let l): lang = l
-        case .image: return
+        case .image, .pdf: return
         }
         // If user pasted JSON or XML into an untitled tab, detect it automatically and enable tree view!
         if currentFileURL == nil && currentFileKind.isMarkdown {
@@ -1192,10 +1276,10 @@ final class AppState: ObservableObject {
         let newTab: DocumentTab
 
         let modDate = Self.modificationDate(for: url)
-        if kind.isImage {
+        if kind.isBinaryMedia {
             newTab = DocumentTab(
                 fileURL: url,
-                fileKind: .image,
+                fileKind: kind,
                 text: "",
                 isDirty: false,
                 imageZoom: 1.0,
@@ -1233,7 +1317,13 @@ final class AppState: ObservableObject {
             rootFolderURL = parent
             refreshSidebar()
         }
-        showToast(kind.isImage ? "预览图片 \(url.lastPathComponent)" : "已打开 \(url.lastPathComponent)")
+        if kind.isPDF {
+            showToast("预览 PDF \(url.lastPathComponent)")
+        } else if kind.isImage {
+            showToast("预览图片 \(url.lastPathComponent)")
+        } else {
+            showToast("已打开 \(url.lastPathComponent)")
+        }
     }
 
     func openFolder(url: URL) {
@@ -1246,6 +1336,19 @@ final class AppState: ObservableObject {
     @discardableResult
     func saveDocument() -> Bool {
         let idx = activeTabIndex
+        if tabs[idx].fileKind.isPDF {
+            guard let url = tabs[idx].fileURL else { return saveDocumentAs() }
+            guard let doc = pdfDocuments[tabs[idx].id] else { return true }
+            if doc.write(to: url) {
+                tabs[idx].isDirty = false
+                tabs[idx].lastKnownModDate = Self.modificationDate(for: url)
+                showToast("已保存 PDF \(url.lastPathComponent)")
+                return true
+            } else {
+                showToast("保存 PDF 失败，请检查文件权限")
+                return false
+            }
+        }
         guard !tabs[idx].fileKind.isImage else { return true }
         if let url = tabs[idx].fileURL {
             do {
@@ -1269,12 +1372,31 @@ final class AppState: ObservableObject {
         let idx = activeTabIndex
         guard !tabs[idx].fileKind.isImage else { return true }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = tabs[idx].fileURL?.lastPathComponent ?? "Untitled.md"
+        panel.nameFieldStringValue = tabs[idx].fileURL?.lastPathComponent ?? (tabs[idx].fileKind.isPDF ? "Untitled.pdf" : "Untitled.md")
+        if tabs[idx].fileKind.isPDF {
+            panel.allowedContentTypes = [.pdf]
+        }
         panel.canCreateDirectories = true
         if let root = rootFolderURL {
             panel.directoryURL = root
         }
         if panel.runModal() == .OK, let url = panel.url {
+            if tabs[idx].fileKind.isPDF {
+                guard let doc = pdfDocuments[tabs[idx].id] else { return false }
+                if doc.write(to: url) {
+                    tabs[idx].fileURL = url
+                    tabs[idx].isDirty = false
+                    tabs[idx].lastKnownModDate = Self.modificationDate(for: url)
+                    let parent = url.deletingLastPathComponent()
+                    if rootFolderURL == nil { rootFolderURL = parent }
+                    refreshSidebar()
+                    showToast("已另存为 \(url.lastPathComponent)")
+                    return true
+                } else {
+                    showToast("另存 PDF 失败")
+                    return false
+                }
+            }
             tabs[idx].fileURL = url
             tabs[idx].fileKind = FileKind.detect(for: url)
             let ok = saveDocument()
@@ -1329,7 +1451,10 @@ final class AppState: ObservableObject {
             if tabs[idx].lastKnownModDate == diskModDate { continue }
 
             tabs[idx].lastKnownModDate = diskModDate
-            if tabs[idx].fileKind.isImage {
+            if tabs[idx].fileKind.isBinaryMedia {
+                if tabs[idx].fileKind.isPDF {
+                    pdfDocuments.removeValue(forKey: tabs[idx].id)
+                }
                 tabs[idx].reloadVersion += 1
             } else if let updated = try? Self.readTextFile(at: url), updated != tabs[idx].text {
                 tabs[idx].text = updated
@@ -1402,6 +1527,7 @@ final class AppState: ObservableObject {
                 let isSupported = FileKind.markdownExtensions.contains(ext)
                     || FileKind.codeExtensions.contains(ext)
                     || FileKind.imageExtensions.contains(ext)
+                    || FileKind.pdfExtensions.contains(ext)
                     || FileKind.allowedExtensionlessNames.contains(lowerName)
                     || FileKind.allowedHiddenFiles.contains(lowerName)
                 if isSupported {

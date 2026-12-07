@@ -86,42 +86,35 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Spacer().frame(width: 72)
 
-                Button {
+                ToolbarIconButton(
+                    systemName: "sidebar.left",
+                    helpText: "显示/隐藏侧边栏 (⌘\\)",
+                    isActive: state.isSidebarVisible,
+                    palette: p
+                ) {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         state.isSidebarVisible.toggle()
                     }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(state.isSidebarVisible ? p.textPrimary : p.textMuted)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("显示/隐藏目录 (⌘\\)")
 
                 Rectangle()
                     .fill(p.hairline)
-                    .frame(width: 1, height: 14)
+                    .frame(width: 1, height: 16)
                     .padding(.horizontal, 2)
 
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         ForEach(state.tabs) { tab in
                             tabItemView(tab)
                         }
 
-                        Button {
+                        ToolbarIconButton(
+                            systemName: "plus",
+                            helpText: "新建空标签页 (⌘T)",
+                            palette: p
+                        ) {
                             state.newDocument()
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(p.textMuted)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .help("新建空标签页 (⌘T)")
                     }
                     .padding(.vertical, 6)
                 }
@@ -155,21 +148,22 @@ struct ContentView: View {
                     Button("关闭全部标签页") { state.closeAllTabs() }
                 } label: {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(p.textMuted)
-                        .frame(width: 22, height: 24)
+                        .frame(width: 24, height: 28)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .frame(width: 22)
+                .frame(width: 24)
                 .help("标签页列表与批量关闭")
+                .accessibilityLabel(Text("标签页列表与批量关闭"))
 
                 Spacer(minLength: 8)
 
                 HStack(spacing: 4) {
                     if state.currentFileKind.supportsSplitPreview {
-                        HStack(spacing: 1) {
+                        HStack(spacing: 2) {
                             ForEach(ViewMode.allCases) { mode in
                                 Button {
                                     withAnimation(.easeInOut(duration: 0.14)) {
@@ -177,21 +171,23 @@ struct ContentView: View {
                                     }
                                 } label: {
                                     Image(systemName: mode.symbolName)
-                                        .font(.system(size: 11.5))
+                                        .font(.system(size: 12, weight: state.viewMode == mode ? .medium : .regular))
                                         .foregroundStyle(state.viewMode == mode ? p.textPrimary : p.textMuted)
-                                        .frame(width: 26, height: 22)
+                                        .frame(width: 28, height: 24)
                                         .background(
-                                            RoundedRectangle(cornerRadius: 5)
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
                                                 .fill(state.viewMode == mode ? p.activeTabBg : Color.clear)
+                                                .shadow(color: state.viewMode == mode && !state.theme.isDark ? Color.black.opacity(0.08) : Color.clear, radius: 1.5, y: 0.5)
                                         )
                                 }
                                 .buttonStyle(.plain)
                                 .help(state.currentFileKind.isStructuredTree && mode == .previewOnly ? "节点树" : mode.rawValue)
+                                .accessibilityLabel(Text(state.currentFileKind.isStructuredTree && mode == .previewOnly ? "节点树" : mode.rawValue))
                             }
                         }
                         .padding(2)
                         .background(
-                            RoundedRectangle(cornerRadius: 7)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(p.surfaceHover)
                         )
 
@@ -200,35 +196,33 @@ struct ContentView: View {
                                 state.isZoomPopoverPresented.toggle()
                             } label: {
                                 Text(state.previewZoomLabel)
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
                                     .foregroundStyle((state.isZoomPopoverPresented || abs(state.previewZoom - 1.0) > 0.01) ? p.accent : p.textSecondary)
-                                    .padding(.horizontal, 6)
-                                    .frame(height: 22)
+                                    .padding(.horizontal, 7)
+                                    .frame(height: 26)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 5)
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
                                             .fill(state.isZoomPopoverPresented ? p.accentSoftBg : Color.clear)
                                     )
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help("调整预览缩放 (⌘+ / ⌘- / ⌥⌘0，支持 ⌘+滚轮与双指捏合)")
+                            .accessibilityLabel(Text("调整预览缩放"))
                             .popover(isPresented: $state.isZoomPopoverPresented, arrowEdge: .bottom) {
                                 zoomControlPopover
                             }
                         }
 
                         if state.currentFileKind.isMarkdown {
-                            Button {
+                            ToolbarIconButton(
+                                systemName: "arrow.left.and.right",
+                                helpText: "调整预览行宽 (⌘[ / ⌘] / ⌘0)",
+                                isActive: state.isWidthPopoverPresented,
+                                palette: p
+                            ) {
                                 state.isWidthPopoverPresented.toggle()
-                            } label: {
-                                Image(systemName: "arrow.left.and.right")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(state.isWidthPopoverPresented ? p.accent : p.textSecondary)
-                                    .frame(width: 24, height: 24)
-                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .help("调整预览行宽 (⌘[ / ⌘] / ⌘0)")
                             .popover(isPresented: $state.isWidthPopoverPresented, arrowEdge: .bottom) {
                                 widthControlPopover
                             }
@@ -239,75 +233,67 @@ struct ContentView: View {
                             Button("导出为独立 HTML…") { state.exportPreviewAsHTML() }
                         } label: {
                             Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 11.5))
+                                .font(.system(size: 13))
                                 .foregroundStyle(p.textSecondary)
-                                .frame(width: 24, height: 24)
+                                .frame(width: 28, height: 28)
                                 .contentShape(Rectangle())
                         }
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
-                        .frame(width: 24)
+                        .frame(width: 28)
                         .help("导出文档 (PDF / HTML)")
+                        .accessibilityLabel(Text("导出文档"))
+
+                        Rectangle()
+                            .fill(p.hairline)
+                            .frame(width: 1, height: 16)
+                            .padding(.horizontal, 2)
                     }
 
-                    if !state.currentFileKind.isImage {
-                        Button {
+                    if !state.currentFileKind.isBinaryMedia {
+                        ToolbarIconButton(
+                            systemName: "magnifyingglass",
+                            helpText: "查找与替换 (⌘F / ⌥⌘F)",
+                            isActive: state.isFindBarVisible,
+                            palette: p
+                        ) {
                             state.openFindBar(showReplace: false)
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(state.isFindBarVisible ? p.accent : p.textSecondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .help("查找与替换 (⌘F / ⌥⌘F)")
 
-                        Button {
+                        ToolbarIconButton(
+                            systemName: "wand.and.stars",
+                            helpText: "格式化代码 / 文档 (⇧⌥F)",
+                            palette: p
+                        ) {
                             state.formatCurrentCode()
-                        } label: {
-                            Image(systemName: "wand.and.stars")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(p.textSecondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .help("格式化代码 / 文档 (⇧⌥F)")
                     }
 
-                    Button {
+                    ToolbarIconButton(
+                        systemName: state.theme.toggleIcon,
+                        helpText: state.theme.toggleHelp,
+                        palette: p
+                    ) {
                         withAnimation(.easeInOut(duration: 0.16)) {
                             state.toggleTheme()
                         }
-                    } label: {
-                        Image(systemName: state.theme.toggleIcon)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(p.textSecondary)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help(state.theme.toggleHelp)
 
                     if state.isDirty && !state.currentFileKind.isImage {
-                        Button {
+                        ToolbarIconButton(
+                            systemName: "square.and.arrow.down",
+                            helpText: "保存更改 (⌘S)",
+                            isActive: true,
+                            palette: p
+                        ) {
                             state.saveDocument()
-                        } label: {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(p.accent)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .help("保存更改 (⌘S)")
                     }
                 }
             }
             .padding(.trailing, 10)
         }
-        .frame(height: 38)
+        .frame(height: 42)
         .background(p.headerBg)
     }
 
@@ -319,7 +305,7 @@ struct ContentView: View {
                 .foregroundStyle(tabIconColor(for: tab.fileKind, active: isActive))
 
             Text(tab.displayName)
-                .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
+                .font(.system(size: 12, weight: isActive ? .medium : .regular))
                 .foregroundStyle(isActive ? p.textPrimary : p.textMuted)
                 .lineLimit(1)
 
@@ -333,19 +319,20 @@ struct ContentView: View {
                 state.closeTab(tab.id)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(isActive ? p.textSecondary : p.textMuted.opacity(0.75))
-                    .frame(width: 14, height: 14)
+                    .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("关闭标签页 (⌘W)")
+            .accessibilityLabel(Text("关闭标签页"))
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 5)
-        .frame(height: 26)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .frame(height: 28)
         .background(
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isActive ? p.activeTabBg : Color.clear)
                 .shadow(color: isActive && !state.theme.isDark ? Color.black.opacity(0.06) : Color.clear, radius: 2, y: 1)
         )
@@ -375,6 +362,7 @@ struct ContentView: View {
         switch kind {
         case .markdown: return "doc.richtext"
         case .image: return "photo"
+        case .pdf: return "doc.text.fill"
         case .code: return "chevron.left.forwardslash.chevron.right"
         }
     }
@@ -384,6 +372,7 @@ struct ContentView: View {
         switch kind {
         case .markdown: return p.textMuted
         case .image: return p.imageIconTint.opacity(0.80)
+        case .pdf: return Color(red: 0.92, green: 0.36, blue: 0.34).opacity(0.90)
         case .code: return p.codeIconTint.opacity(0.80)
         }
     }
@@ -394,7 +383,7 @@ struct ContentView: View {
         ZStack(alignment: .topTrailing) {
             workspaceContent
 
-            if state.isFindBarVisible && !state.currentFileKind.isImage {
+            if state.isFindBarVisible && !state.currentFileKind.isBinaryMedia {
                 FindReplaceBarView(state: state)
                     .padding(.top, 10)
                     .padding(.trailing, 14)
@@ -405,7 +394,9 @@ struct ContentView: View {
 
     @ViewBuilder
     private var workspaceContent: some View {
-        if state.currentFileKind.isImage, let url = state.currentFileURL {
+        if state.currentFileKind.isPDF, let url = state.currentFileURL {
+            PDFPreviewView(tabID: state.activeTabID, url: url, state: state)
+        } else if state.currentFileKind.isImage, let url = state.currentFileURL {
             ImagePreviewView(url: url, state: state)
         } else if state.currentFileKind.isCode && !state.currentFileKind.isStructuredTree {
             editorPane
@@ -442,6 +433,10 @@ struct ContentView: View {
             findJumpRequestID: state.findJumpRequestID,
             outlineJumpRange: state.outlineJumpTargetRange,
             outlineJumpRequestID: state.outlineJumpRequestID,
+            showLineNumbers: state.showLineNumbers,
+            onToggleLineNumbers: {
+                state.toggleLineNumbers()
+            },
             onScroll: { fraction in
                 state.scrollFraction = fraction
             },
@@ -643,6 +638,10 @@ struct ContentView: View {
             },
             onToast: { msg in
                 state.showToast(msg)
+            },
+            onConsumeExport: {
+                state.exportPDFRequestID = nil
+                state.exportHTMLRequestID = nil
             }
         )
     }
@@ -689,15 +688,15 @@ struct ContentView: View {
                 .help("点击调整预览行宽")
             }
 
-            if !state.currentFileKind.isImage {
+            if !state.currentFileKind.isBinaryMedia {
                 Text("\(state.lineCount) 行")
                 Text("\(state.wordCount) 字")
             }
         }
-        .font(.system(size: 10.5, design: .monospaced))
+        .font(.system(size: 11, design: .monospaced))
         .foregroundStyle(p.textMuted)
         .padding(.horizontal, 12)
-        .frame(height: 22)
+        .frame(height: 24)
         .background(p.statusBarBg)
     }
 

@@ -98,7 +98,7 @@ struct ImagePreviewView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
-                            RoundedRectangle(cornerRadius: 5)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(state.imageFitToWindow ? p.accentSoftBg : p.surfaceHover)
                         )
                         .foregroundStyle(state.imageFitToWindow ? p.accent : p.textSecondary)
@@ -114,7 +114,7 @@ struct ImagePreviewView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
-                            RoundedRectangle(cornerRadius: 5)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(!state.imageFitToWindow && abs(state.imageZoom - 1.0) < 0.01 ? p.accentSoftBg : p.surfaceHover)
                         )
                         .foregroundStyle(p.textSecondary)

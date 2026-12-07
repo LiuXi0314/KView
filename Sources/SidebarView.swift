@@ -16,33 +16,35 @@ struct SidebarView: View {
                             state.sidebarTab = tab
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: tab == .files ? "folder" : "list.bullet.indent")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                             Text(tab.rawValue)
-                                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                .font(.system(size: 12, weight: active ? .semibold : .regular))
                             if tab == .outline && !state.outlineHeadings.isEmpty {
                                 Text("\(state.outlineHeadings.count)")
-                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .font(.system(size: 10.5, design: .monospaced))
                                     .foregroundStyle(active ? p.accent : p.textMuted)
                             }
                         }
                         .foregroundStyle(active ? p.textPrimary : p.textMuted)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4.5)
+                        .padding(.vertical, 5)
                         .background(
-                            RoundedRectangle(cornerRadius: 6)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(active ? p.activeTabBg : Color.clear)
+                                .shadow(color: active && !state.theme.isDark ? Color.black.opacity(0.07) : Color.clear, radius: 1.5, y: 0.5)
                         )
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(Text(tab.rawValue))
                 }
             }
             .padding(3)
-            .background(RoundedRectangle(cornerRadius: 8).fill(p.surfaceHover))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(p.surfaceHover))
             .padding(.horizontal, 10)
-            .padding(.top, 8)
+            .padding(.top, 10)
             .padding(.bottom, 6)
 
             if state.sidebarTab == .files {
@@ -51,16 +53,21 @@ struct SidebarView: View {
                 outlineTabContent
             }
         }
-        .background(p.sidebarBg)
+        .background(
+            ZStack {
+                VisualEffectBackground(material: .sidebar, blendingMode: .withinWindow)
+                p.sidebarBg.opacity(state.theme.isDark ? 0.72 : 0.65)
+            }
+        )
     }
 
     // MARK: - Files Tab
 
     private var filesTabContent: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Text(state.rootFolderURL?.lastPathComponent ?? "未打开目录")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(p.textMuted)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -68,64 +75,47 @@ struct SidebarView: View {
 
                 Spacer()
 
-                Button {
+                SidebarHeaderButton(systemName: "doc.badge.plus", helpText: "新建空文件 (⇧⌘N)", palette: p) {
                     state.newEmptyFileInFolder()
-                } label: {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.textMuted)
                 }
-                .buttonStyle(.plain)
-                .help("新建空文件 (⇧⌘N)")
 
                 if state.rootFolderURL != nil {
-                    Button {
+                    SidebarHeaderButton(systemName: "folder.badge.plus", helpText: "在当前目录新建子文件夹", palette: p) {
                         state.newFolderInDirectory(state.rootFolderURL)
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(p.textMuted)
                     }
-                    .buttonStyle(.plain)
-                    .help("在当前目录新建子文件夹")
                 }
 
-                Button {
+                SidebarHeaderButton(systemName: "folder", helpText: "打开其他文件夹 (⇧⌘O)", palette: p) {
                     state.openFolderPanel()
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.textMuted)
                 }
-                .buttonStyle(.plain)
-                .help("打开其他文件夹 (⇧⌘O)")
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
 
             if !state.sidebarNodes.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 10))
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
                         .foregroundStyle(p.textMuted)
                     TextField("过滤文件名…", text: $state.sidebarFilterQuery)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(p.textPrimary)
                     if !state.sidebarFilterQuery.isEmpty {
                         Button {
                             state.sidebarFilterQuery = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
+                                .font(.system(size: 12))
                                 .foregroundStyle(p.textMuted)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Text("清除过滤"))
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
-                .background(RoundedRectangle(cornerRadius: 6).fill(p.surfaceHover))
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(p.surfaceHover))
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
             }
@@ -135,20 +125,20 @@ struct SidebarView: View {
                 VStack(spacing: 10) {
                     Spacer()
                     Image(systemName: "folder")
-                        .font(.system(size: 22, weight: .light))
-                        .foregroundStyle(p.textMuted.opacity(0.65))
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(p.textMuted.opacity(0.80))
                     Text(state.rootFolderURL == nil ? "拖入文件夹或点击打开" : "暂无可预览文件")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(p.textMuted)
                     Button("打开文件夹") {
                         state.openFolderPanel()
                     }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
                     .background(p.surfaceHover)
                     .foregroundStyle(p.textPrimary)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .buttonStyle(.plain)
                     Spacer()
                 }
@@ -158,7 +148,7 @@ struct SidebarView: View {
                 VStack(spacing: 6) {
                     Spacer()
                     Text("没有匹配「\(state.sidebarFilterQuery)」的文件")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(p.textMuted)
                         .multilineTextAlignment(.center)
                     Spacer()
@@ -167,7 +157,7 @@ struct SidebarView: View {
                 .padding(.horizontal, 12)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(nodes) { node in
                             SidebarNodeRow(
                                 node: node,
@@ -193,10 +183,10 @@ struct SidebarView: View {
                 VStack(spacing: 8) {
                     Spacer()
                     Image(systemName: "doc.text")
-                        .font(.system(size: 20, weight: .light))
-                        .foregroundStyle(p.textMuted.opacity(0.65))
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(p.textMuted.opacity(0.80))
                     Text("大纲视图仅支持 Markdown 文档")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(p.textMuted)
                     Spacer()
                 }
@@ -206,10 +196,10 @@ struct SidebarView: View {
                 VStack(spacing: 8) {
                     Spacer()
                     Image(systemName: "list.bullet.indent")
-                        .font(.system(size: 20, weight: .light))
-                        .foregroundStyle(p.textMuted.opacity(0.65))
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(p.textMuted.opacity(0.80))
                     Text("当前文档暂无 # 标题")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(p.textMuted)
                     Spacer()
                 }
@@ -219,41 +209,81 @@ struct SidebarView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(headings) { item in
-                            Button {
+                            OutlineHeadingRow(item: item, palette: p) {
                                 state.jumpToHeading(item)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text("H\(item.level)")
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(item.level <= 2 ? p.accent : p.textMuted)
-                                        .frame(width: 18, alignment: .leading)
-
-                                    Text(item.title)
-                                        .font(.system(size: item.level == 1 ? 12.5 : 12, weight: item.level <= 2 ? .medium : .regular))
-                                        .foregroundStyle(item.level <= 2 ? p.textPrimary : p.textSecondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-
-                                    Spacer(minLength: 4)
-
-                                    Text("\(item.lineNumber)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(p.textMuted.opacity(0.75))
-                                }
-                                .padding(.leading, CGFloat(max(0, item.level - 1)) * 10 + 8)
-                                .padding(.trailing, 8)
-                                .padding(.vertical, 5)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .help(item.title)
                         }
                     }
                     .padding(.vertical, 4)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 6)
                 }
             }
         }
+    }
+}
+
+private struct SidebarHeaderButton: View {
+    let systemName: String
+    let helpText: String
+    let palette: ThemePalette
+    let action: () -> Void
+
+    @StateObject private var hover = HoverState()
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 12))
+                .foregroundStyle(hover.isHovered ? palette.textPrimary : palette.textMuted)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(hover.isHovered ? palette.surfaceHover : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+        .help(helpText)
+        .accessibilityLabel(Text(helpText))
+    }
+}
+
+private struct OutlineHeadingRow: View {
+    let item: HeadingItem
+    let palette: ThemePalette
+    let action: () -> Void
+
+    @StateObject private var hover = HoverState()
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text("H\(item.level)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(item.level <= 2 ? palette.accent : palette.textMuted)
+                    .frame(width: 20, alignment: .leading)
+
+                Text(item.title)
+                    .font(.system(size: item.level == 1 ? 13 : 12.5, weight: item.level <= 2 ? .medium : .regular))
+                    .foregroundStyle(item.level <= 2 ? palette.textPrimary : palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, CGFloat(max(0, item.level - 1)) * 10 + 8)
+            .padding(.trailing, 8)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hover.isHovered ? palette.surfaceHover : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+        .help(item.title)
     }
 }
 
@@ -262,6 +292,8 @@ private struct SidebarNodeRow: View {
     @ObservedObject var state: AppState
     let depth: Int
     var forceExpand: Bool = false
+
+    @StateObject private var hover = HoverState()
 
     private var p: ThemePalette { state.theme.palette }
 
@@ -277,6 +309,7 @@ private struct SidebarNodeRow: View {
         switch node.fileKind {
         case .markdown: return "doc.richtext"
         case .image: return "photo"
+        case .pdf: return "doc.text.fill"
         case .code: return "chevron.left.forwardslash.chevron.right"
         }
     }
@@ -285,8 +318,9 @@ private struct SidebarNodeRow: View {
         if isSelected { return p.accent }
         switch node.fileKind {
         case .markdown: return p.textMuted
-        case .image: return p.imageIconTint.opacity(0.85)
-        case .code: return p.codeIconTint.opacity(0.85)
+        case .image: return p.imageIconTint.opacity(0.90)
+        case .pdf: return Color(red: 0.88, green: 0.36, blue: 0.38).opacity(0.90)
+        case .code: return p.codeIconTint.opacity(0.90)
         }
     }
 
@@ -304,14 +338,14 @@ private struct SidebarNodeRow: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(p.textMuted)
-                            .frame(width: 10)
+                            .frame(width: 11)
                         Image(systemName: "folder.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.accent.opacity(0.80))
-                        Text(node.name)
                             .font(.system(size: 12))
+                            .foregroundStyle(p.accent.opacity(0.85))
+                        Text(node.name)
+                            .font(.system(size: 12.5))
                             .foregroundStyle(p.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -319,10 +353,15 @@ private struct SidebarNodeRow: View {
                     }
                     .padding(.leading, CGFloat(depth) * 12 + 6)
                     .padding(.trailing, 8)
-                    .padding(.vertical, 4.5)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(hover.isHovered ? p.surfaceHover : Color.clear)
+                    )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { hover.isHovered = $0 }
                 .help(node.name)
                 .contextMenu {
                     Button("新建子文件夹…") { state.newFolderInDirectory(node.url) }
@@ -333,7 +372,7 @@ private struct SidebarNodeRow: View {
                     Button("复制相对路径") { state.copyRelativePath(node.url) }
                     Button("复制文件夹名") { state.copyFileName(node.url) }
                     Divider()
-                    Button("在 Finder 中显示") { state.revealInFinder(node.url) }
+                    Button("在访达中显示") { state.revealInFinder(node.url) }
                     Button("移到废纸篓", role: .destructive) { state.moveToTrash(node.url) }
                 }
 
@@ -349,26 +388,27 @@ private struct SidebarNodeRow: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: iconName)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(iconColor)
-                        .frame(width: 14)
+                        .frame(width: 15)
                     Text(node.name)
-                        .font(.system(size: 12, weight: isSelected ? .medium : .regular))
+                        .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
                         .foregroundStyle(isSelected ? p.textPrimary : p.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
                 }
-                .padding(.leading, CGFloat(depth) * 12 + 21)
+                .padding(.leading, CGFloat(depth) * 12 + 22)
                 .padding(.trailing, 8)
-                .padding(.vertical, 4.5)
+                .padding(.vertical, 5)
                 .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(isSelected ? p.activeTabBg : Color.clear)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isSelected ? p.activeTabBg : (hover.isHovered ? p.surfaceHover : Color.clear))
                 )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { hover.isHovered = $0 }
             .help(node.name)
             .contextMenu {
                 Button("重命名…") { state.renameFileOrFolder(node.url) }

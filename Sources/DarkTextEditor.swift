@@ -5,6 +5,7 @@ import SwiftUI
 final class LineNumberGutterView: NSView {
     weak var scrollView: NSScrollView?
     weak var textView: NSTextView?
+    var onToggleLineNumbers: (() -> Void)?
     var theme: AppTheme = .dark {
         didSet { needsDisplay = true }
     }
@@ -17,6 +18,18 @@ final class LineNumberGutterView: NSView {
     }
 
     override var isFlipped: Bool { true }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "隐藏行号", action: #selector(handleToggleLineNumbers), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func handleToggleLineNumbers() {
+        onToggleLineNumbers?()
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let isDark = theme.isDark
@@ -150,6 +163,14 @@ final class EditorScrollView: NSScrollView {
 final class EditorContainerView: NSView {
     let gutterView: LineNumberGutterView
     let scrollView: EditorScrollView
+    var showLineNumbers: Bool = false {
+        didSet {
+            if oldValue != showLineNumbers {
+                gutterView.isHidden = !showLineNumbers
+                needsLayout = true
+            }
+        }
+    }
 
     init(gutterView: LineNumberGutterView, scrollView: EditorScrollView) {
         self.gutterView = gutterView
@@ -165,12 +186,15 @@ final class EditorContainerView: NSView {
 
     override func layout() {
         super.layout()
-        let gw = gutterView.gutterWidth
+        let gw = showLineNumbers ? gutterView.gutterWidth : 0
         let h = bounds.height
         let w = bounds.width
+        gutterView.isHidden = !showLineNumbers
         gutterView.frame = NSRect(x: 0, y: 0, width: gw, height: h)
         scrollView.frame = NSRect(x: gw, y: 0, width: max(0, w - gw), height: h)
-        gutterView.needsDisplay = true
+        if showLineNumbers {
+            gutterView.needsDisplay = true
+        }
     }
 }
 
@@ -178,7 +202,9 @@ final class DroppableTextView: NSTextView {
     var onFileDrop: (([URL]) -> Void)?
     var onFormat: (() -> Void)?
     var onFormatSortedJSON: (() -> Void)?
+    var onToggleLineNumbers: (() -> Void)?
     var isJSONDocument: Bool = false
+    var showLineNumbers: Bool = false
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let baseMenu = super.menu(for: event) ?? NSMenu()
@@ -193,6 +219,10 @@ final class DroppableTextView: NSTextView {
             baseMenu.insertItem(sortedItem, at: insertIdx)
             insertIdx += 1
         }
+        let lineNumItem = NSMenuItem(title: showLineNumbers ? "隐藏行号" : "显示行号", action: #selector(handleContextToggleLineNumbers), keyEquivalent: "")
+        lineNumItem.target = self
+        baseMenu.insertItem(lineNumItem, at: insertIdx)
+        insertIdx += 1
         baseMenu.insertItem(NSMenuItem.separator(), at: insertIdx)
         return baseMenu
     }
@@ -203,6 +233,10 @@ final class DroppableTextView: NSTextView {
 
     @objc private func handleContextFormatSortedJSON() {
         onFormatSortedJSON?()
+    }
+
+    @objc private func handleContextToggleLineNumbers() {
+        onToggleLineNumbers?()
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -252,6 +286,8 @@ struct DarkTextEditor: NSViewRepresentable {
     var findJumpRequestID: UUID
     var outlineJumpRange: NSRange? = nil
     var outlineJumpRequestID: UUID = UUID()
+    var showLineNumbers: Bool = false
+    var onToggleLineNumbers: (() -> Void)? = nil
     var onScroll: (Double) -> Void
     var onFileDrop: ([URL]) -> Void
     var onFormat: () -> Void
@@ -277,6 +313,8 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.onFileDrop = onFileDrop
         textView.onFormat = onFormat
         textView.onFormatSortedJSON = onFormatSortedJSON
+        textView.onToggleLineNumbers = onToggleLineNumbers
+        textView.showLineNumbers = showLineNumbers
         textView.isJSONDocument = (fileKind == .code(language: "json"))
         textView.isEditable = true
         textView.isSelectable = true
@@ -320,8 +358,10 @@ struct DarkTextEditor: NSViewRepresentable {
         gutter.scrollView = scrollView
         gutter.textView = textView
         gutter.theme = theme
+        gutter.onToggleLineNumbers = onToggleLineNumbers
 
         let container = EditorContainerView(gutterView: gutter, scrollView: scrollView)
+        container.showLineNumbers = showLineNumbers
 
         scrollView.contentView.postsBoundsChangedNotifications = true
         context.coordinator.textView = textView
@@ -354,7 +394,11 @@ struct DarkTextEditor: NSViewRepresentable {
         guard let textView = context.coordinator.textView else { return }
         textView.onFormat = onFormat
         textView.onFormatSortedJSON = onFormatSortedJSON
+        textView.onToggleLineNumbers = onToggleLineNumbers
+        textView.showLineNumbers = showLineNumbers
         textView.isJSONDocument = (fileKind == .code(language: "json"))
+        context.coordinator.gutterView?.onToggleLineNumbers = onToggleLineNumbers
+        container.showLineNumbers = showLineNumbers
 
         let tabChanged = context.coordinator.lastTabID != tabID
         let kindChanged = context.coordinator.lastFileKind != fileKind
