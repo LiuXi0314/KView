@@ -128,7 +128,7 @@ struct ContentView: View {
                     .zIndex(20)
             }
 
-            if state.isDropTargeted {
+            if state.isDropTargeted && !state.isSplitDropZoneTargeted {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(p.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                     .background(
@@ -140,7 +140,7 @@ struct ContentView: View {
                             Image(systemName: "arrow.down.doc")
                                 .font(.system(size: 30, weight: .light))
                                 .foregroundStyle(p.accent)
-                            Text("松开以在新标签页打开文件或文件夹")
+                            Text("松开以在新标签页打开（拖至右侧边缘可组成分屏对照）")
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(p.textPrimary)
                         }
@@ -248,6 +248,19 @@ struct ContentView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 4) {
+                    ToolbarIconButton(
+                        systemName: state.activeTab.isSplit ? "square.split.2x1.fill" : "square.split.2x1",
+                        helpText: state.activeTab.isPairedSplit
+                            ? "拆分为两个独立标签页 (⇧⌘D)"
+                            : (state.activeTab.isSplitPickerPresented ? "取消分屏选择 (⇧⌘D)" : "应用内分屏对照展示 (⇧⌘D，或按住 ⌥ 点击文件/标签)"),
+                        isActive: state.activeTab.isSplit,
+                        palette: p
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            state.toggleSplitForActiveTab()
+                        }
+                    }
+
                     if state.currentFileKind.supportsSplitPreview {
                         HStack(spacing: 2) {
                             ForEach(ViewMode.allCases) { mode in
@@ -429,20 +442,101 @@ struct ContentView: View {
 
     private func tabItemView(_ tab: DocumentTab) -> some View {
         let isActive = (tab.id == state.activeTabID)
+        let mergeCandidates = state.tabs.filter { $0.id != tab.id && !$0.isPairedSplit }
+
         return HStack(spacing: 5) {
-            Image(systemName: tabIconName(for: tab.fileKind))
-                .font(.system(size: 10))
-                .foregroundStyle(tabIconColor(for: tab.fileKind, active: isActive))
+            if tab.isSplit {
+                // Coupled Split-Tab Capsule: [Primary ┃ Secondary]
+                let priFocused = isActive && (tab.effectiveFocusedSlot == .primary)
+                let secFocused = isActive && (tab.effectiveFocusedSlot == .secondary)
 
-            Text(tab.displayName)
-                .font(.system(size: 12, weight: isActive ? .medium : .regular))
-                .foregroundStyle(isActive ? p.textPrimary : p.textMuted)
-                .lineLimit(1)
+                HStack(spacing: 4) {
+                    Image(systemName: tabIconName(for: tab.primary.fileKind))
+                        .font(.system(size: 10))
+                        .foregroundStyle(tabIconColor(for: tab.primary.fileKind, active: priFocused || isActive))
 
-            if tab.isDirty && !tab.fileKind.isImage {
-                Circle()
-                    .fill(p.accent)
-                    .frame(width: 5, height: 5)
+                    Text(tab.primary.displayName)
+                        .font(.system(size: 12, weight: priFocused ? .semibold : (isActive ? .medium : .regular)))
+                        .foregroundStyle(priFocused ? p.textPrimary : (isActive ? p.textSecondary : p.textMuted))
+                        .lineLimit(1)
+                        .frame(maxWidth: 120)
+
+                    if tab.primary.isDirty && !tab.primary.fileKind.isImage {
+                        Circle()
+                            .fill(p.accent)
+                            .frame(width: 4.5, height: 4.5)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    state.selectTab(tab.id)
+                    state.focusSplitPane(.primary)
+                }
+
+                Rectangle()
+                    .fill(isActive ? p.accent.opacity(0.45) : p.hairline)
+                    .frame(width: 1, height: 13)
+                    .padding(.horizontal, 2)
+
+                HStack(spacing: 4) {
+                    if let sec = tab.secondary {
+                        Image(systemName: tabIconName(for: sec.fileKind))
+                            .font(.system(size: 10))
+                            .foregroundStyle(tabIconColor(for: sec.fileKind, active: secFocused || isActive))
+
+                        Text(sec.displayName)
+                            .font(.system(size: 12, weight: secFocused ? .semibold : (isActive ? .medium : .regular)))
+                            .foregroundStyle(secFocused ? p.textPrimary : (isActive ? p.textSecondary : p.textMuted))
+                            .lineLimit(1)
+                            .frame(maxWidth: 120)
+
+                        if sec.isDirty && !sec.fileKind.isImage {
+                            Circle()
+                                .fill(p.accent)
+                                .frame(width: 4.5, height: 4.5)
+                        }
+                    } else {
+                        Image(systemName: "plus.square.on.square")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(p.accent)
+                        Text("选择对照…")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.accent)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    state.selectTab(tab.id)
+                    if tab.secondary != nil {
+                        state.focusSplitPane(.secondary)
+                    }
+                }
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: tabIconName(for: tab.primary.fileKind))
+                        .font(.system(size: 10))
+                        .foregroundStyle(tabIconColor(for: tab.primary.fileKind, active: isActive))
+
+                    Text(tab.primary.displayName)
+                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                        .foregroundStyle(isActive ? p.textPrimary : p.textMuted)
+                        .lineLimit(1)
+
+                    if tab.primary.isDirty && !tab.primary.fileKind.isImage {
+                        Circle()
+                            .fill(p.accent)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if NSEvent.modifierFlags.contains(.option) && tab.id != state.activeTabID {
+                        state.mergeTabIntoSplit(tab.id)
+                    } else {
+                        state.selectTab(tab.id)
+                    }
+                }
             }
 
             Button {
@@ -455,7 +549,7 @@ struct ContentView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("关闭标签页 (⌘W)")
+            .help(tab.isPairedSplit ? "整组关闭此分屏标签（按 ⌘W 可仅关闭单侧分屏）" : "关闭标签页 (⌘W)")
             .accessibilityLabel(Text("关闭标签页"))
         }
         .padding(.leading, 10)
@@ -464,14 +558,68 @@ struct ContentView: View {
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isActive ? p.activeTabBg : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(tab.isSplit && isActive ? p.accent.opacity(0.28) : Color.clear, lineWidth: 0.8)
+                )
                 .shadow(color: isActive && !state.theme.isDark ? Color.black.opacity(0.06) : Color.clear, radius: 2, y: 1)
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            state.selectTab(tab.id)
-        }
+        .help(tab.isSplit ? "耦合分屏标签：\(tab.displayName)" : "\(tab.displayName)（按住 ⌥ 点击其他标签可合并分屏）")
         .contextMenu {
-            Button("关闭标签页") { state.closeTab(tab.id) }
+            if tab.isPairedSplit {
+                Button("互换左右/上下分屏位置") {
+                    state.selectTab(tab.id)
+                    state.swapSplitPanes()
+                }
+                Button("切换为\(tab.splitOrientation.toggled.rawValue)") {
+                    state.selectTab(tab.id)
+                    state.toggleSplitOrientation()
+                }
+                Button(tab.isLinkedScrollEnabled ? "关闭双屏同步滚动锁" : "开启双屏同步滚动锁") {
+                    state.selectTab(tab.id)
+                    state.toggleLinkedScroll()
+                }
+                Button("拆分为两个独立标签页") {
+                    state.unsplitTab(tab.id)
+                }
+                Divider()
+                Button("仅关闭左/上窗格（\(tab.primary.displayName)）") {
+                    state.closeSplitPane(slot: .primary, in: tab.id)
+                }
+                if let sec = tab.secondary {
+                    Button("仅关闭右/下窗格（\(sec.displayName)）") {
+                        state.closeSplitPane(slot: .secondary, in: tab.id)
+                    }
+                }
+                Divider()
+            } else {
+                Button("开启右侧分屏对照… (⇧⌘D)") {
+                    state.selectTab(tab.id)
+                    if !state.activeTab.isSplit {
+                        state.toggleSplitForActiveTab()
+                    }
+                }
+                Button("镜像此文档双屏对照") {
+                    state.mirrorCurrentPaneIntoSplit(in: tab.id)
+                }
+                if tab.id != state.activeTabID && !state.activeTab.isPairedSplit {
+                    Button("并入当前激活标签右侧分屏") {
+                        state.mergeTabIntoSplit(tab.id)
+                    }
+                }
+                if !mergeCandidates.isEmpty {
+                    Menu("与已打开标签合并分屏") {
+                        ForEach(mergeCandidates) { other in
+                            Button(other.primary.displayName) {
+                                state.mergeTabIntoSplit(other.id, into: tab.id)
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
+
+            Button(tab.isPairedSplit ? "整组关闭此分屏标签" : "关闭标签页") { state.closeTab(tab.id) }
             Button("关闭其他标签页") { state.closeOtherTabs(keeping: tab.id) }
                 .disabled(state.tabs.count <= 1)
             Button("关闭左侧标签页") { state.closeTabsToLeft(of: tab.id) }
@@ -510,85 +658,69 @@ struct ContentView: View {
     // MARK: - Workspace Area
 
     private var workspaceArea: some View {
-        ZStack(alignment: .topTrailing) {
-            workspaceContent
+        GeometryReader { areaGeo in
+            ZStack(alignment: .topTrailing) {
+                workspaceContent
 
-            if state.isFindBarVisible && !state.currentFileKind.isBinaryMedia {
-                FindReplaceBarView(state: state)
-                    .padding(.top, 10)
-                    .padding(.trailing, 14)
-                    .zIndex(12)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                // Right-edge drop target zone for direct split-pane pairing
+                HStack(spacing: 0) {
+                    Spacer()
+                    Color.clear
+                        .frame(width: max(140, areaGeo.size.width * 0.28))
+                        .onDrop(of: [.fileURL], isTargeted: $state.isSplitDropZoneTargeted) { providers in
+                            handleSplitDropProviders(providers)
+                        }
+                }
+                .allowsHitTesting(state.isDropTargeted || state.isSplitDropZoneTargeted)
+
+                if state.isSplitDropZoneTargeted {
+                    HStack(spacing: 0) {
+                        Spacer()
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(p.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                            .background(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .fill(p.accentSoftBg.opacity(state.theme.isDark ? 0.85 : 0.92))
+                            )
+                            .overlay(
+                                VStack(spacing: 8) {
+                                    Image(systemName: "square.split.2x1.fill")
+                                        .font(.system(size: 28, weight: .light))
+                                        .foregroundStyle(p.accent)
+                                    Text("松开以在右侧分屏对照打开")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(p.textPrimary)
+                                }
+                            )
+                            .frame(width: max(220, areaGeo.size.width * 0.46))
+                            .padding(12)
+                    }
+                    .allowsHitTesting(false)
+                    .zIndex(18)
+                }
+
+                if state.isFindBarVisible && !state.currentFileKind.isBinaryMedia {
+                    FindReplaceBarView(state: state)
+                        .padding(.top, state.activeTab.isSplit ? 38 : 10)
+                        .padding(.trailing, 14)
+                        .zIndex(12)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
-        }
-        .overlay(alignment: .trailing) {
-            FloatingOutlineView(state: state)
-                .padding(.vertical, 48)
+            .overlay(alignment: .trailing) {
+                FloatingOutlineView(state: state)
+                    .padding(.vertical, 48)
+            }
         }
     }
 
     @ViewBuilder
     private var workspaceContent: some View {
-        if state.currentFileKind.isPDF, let url = state.currentFileURL {
-            PDFPreviewView(tabID: state.activeTabID, url: url, state: state)
-        } else if state.currentFileKind.isImage, let url = state.currentFileURL {
-            ImagePreviewView(url: url, state: state)
+        if state.activeTab.isSplit {
+            SplitWorkspaceView(state: state)
         } else {
-            switch state.viewMode {
-            case .editorOnly:
-                editorPane
-            case .previewOnly:
-                previewPane
-            case .split:
-                HSplitView {
-                    editorPane
-                        .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
-                    previewPane
-                        .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
+            PaneWorkspaceBodyView(state: state, slot: .primary)
         }
-    }
-
-    private var editorPane: some View {
-        DarkTextEditor(
-            text: Binding(
-                get: { state.text },
-                set: { state.updateText($0) }
-            ),
-            textVersion: state.activeTab.textVersion,
-            tabID: state.activeTabID,
-            fileKind: state.currentFileKind,
-            theme: state.theme,
-            formatAction: state.pendingFormatAction,
-            formatRequestID: state.formatRequestID,
-            findMatchRanges: state.isFindBarVisible ? state.findMatchRanges : [],
-            findActiveRange: state.activeFindRange,
-            findJumpRequestID: state.findJumpRequestID,
-            outlineJumpRange: state.outlineJumpTargetRange,
-            outlineJumpRequestID: state.outlineJumpRequestID,
-            showLineNumbers: state.showLineNumbers,
-            onToggleLineNumbers: {
-                state.toggleLineNumbers()
-            },
-            onScroll: { fraction in
-                state.scrollFraction = fraction
-            },
-            onVisibleCharOffset: { offset in
-                state.updateActiveHeadingFromEditor(charOffset: offset)
-            },
-            onFileDrop: { urls in
-                for url in urls {
-                    state.handleOpen(url: url)
-                }
-            },
-            onFormat: {
-                state.formatCurrentCode()
-            },
-            onFormatSortedJSON: {
-                state.formatCurrentCode(sortKeysOverride: true)
-            }
-        )
     }
 
     private var widthControlPopover: some View {
@@ -751,81 +883,6 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    private var previewPane: some View {
-        MarkdownPreviewView(
-            tabID: state.activeTabID,
-            markdown: state.text,
-            externalReloadVersion: state.activeTab.externalReloadVersion,
-            fileKind: state.currentFileKind,
-            theme: state.theme,
-            documentBaseURL: state.currentFileURL?.deletingLastPathComponent(),
-            scrollFraction: state.scrollFraction,
-            maxWidth: state.effectivePreviewMaxWidth,
-            previewZoom: state.previewZoom,
-            findQuery: state.isFindBarVisible ? state.findQuery : "",
-            findCurrentIndex: state.findCurrentIndex,
-            findCaseSensitive: state.findCaseSensitive,
-            findJumpRequestID: state.findJumpRequestID,
-            outlineJumpHeadingIndex: state.outlineJumpHeadingIndex,
-            outlineJumpRequestID: state.outlineJumpRequestID,
-            previewJumpLine: state.previewJumpLine,
-            previewJumpAnchor: state.previewJumpAnchor,
-            previewJumpHighlightTerm: state.previewJumpHighlightTerm,
-            previewJumpRequestID: state.previewJumpRequestID,
-            exportPDFRequestID: state.exportPDFRequestID,
-            exportHTMLRequestID: state.exportHTMLRequestID,
-            copyRichTextRequest: state.copyRichTextRequest,
-            copyAICitationRequest: state.copyAICitationRequest,
-            documentTitle: state.displayFileName,
-            onZoomStep: { delta in
-                state.stepPreviewZoom(by: delta)
-            },
-            onToast: { msg in
-                state.showToast(msg)
-            },
-            onConsumeExport: {
-                state.exportPDFRequestID = nil
-                state.exportHTMLRequestID = nil
-            },
-            onConsumeRichCopy: {
-                state.copyRichTextRequest = nil
-            },
-            onConsumeAICitation: {
-                state.copyAICitationRequest = nil
-            },
-            onActiveHeadingChange: { idx in
-                state.updateActiveHeadingFromPreview(index: idx)
-            },
-            onOpenRelativeLink: { href in
-                state.openRelativeLink(href)
-            },
-            onReceiveAICitationSelection: { startLine, endLine, snippet, includeSnippet in
-                let payload = state.formatAICitationPayload(
-                    startLine: startLine,
-                    endLine: endLine,
-                    snippet: snippet,
-                    includeSnippet: includeSnippet
-                )
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(payload, forType: .string)
-                let head = payload.components(separatedBy: .newlines).first ?? payload
-                state.showToast("已复制 AI 引用：\(head)")
-            },
-            onExternalDiffHint: { line, isAbove, changedCount in
-                if let line = line, changedCount > 0 {
-                    state.externalDiffHint = ExternalDiffHint(
-                        tabID: state.activeTabID,
-                        line: line,
-                        isAboveViewport: isAbove,
-                        changedCount: changedCount
-                    )
-                } else {
-                    state.externalDiffHint = nil
-                }
-            }
-        )
-    }
-
     private var statusBar: some View {
         HStack(spacing: 10) {
             Text(state.currentFileURL?.path ?? "未保存草稿")
@@ -835,7 +892,7 @@ struct ContentView: View {
                 .truncationMode(.middle)
                 .layoutPriority(0)
 
-            if let diffHint = state.externalDiffHint, diffHint.tabID == state.activeTabID {
+            if let diffHint = state.externalDiffHint, diffHint.paneID == state.activeTab.focusedPane.id {
                 Button {
                     state.jumpToExternalDiff()
                 } label: {
@@ -911,11 +968,31 @@ struct ContentView: View {
     private func handleDropProviders(_ providers: [NSItemProvider]) -> Bool {
         let matching = providers.filter { $0.canLoadObject(ofClass: URL.self) }
         guard !matching.isEmpty else { return false }
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
         for provider in matching {
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
                 if let url = url {
                     DispatchQueue.main.async {
-                        state.handleOpen(url: url)
+                        if optionHeld {
+                            state.openInSplit(url: url)
+                        } else {
+                            state.handleOpen(url: url)
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private func handleSplitDropProviders(_ providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !matching.isEmpty else { return false }
+        if let first = matching.first {
+            _ = first.loadObject(ofClass: URL.self) { url, _ in
+                if let url = url {
+                    DispatchQueue.main.async {
+                        state.openInSplit(url: url, targetSlot: .secondary)
                     }
                 }
             }

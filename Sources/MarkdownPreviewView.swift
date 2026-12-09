@@ -14,6 +14,12 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 private final class ZoomablePreviewWebView: WKWebView {
     var onZoomStep: ((Double) -> Void)?
     var onRequestAICitation: ((Bool) -> Void)?
+    var onFocus: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onFocus?()
+        super.mouseDown(with: event)
+    }
 
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.command) && abs(event.scrollingDeltaY) > 0.1 {
@@ -93,9 +99,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
     var onConsumeRichCopy: (() -> Void)? = nil
     var onConsumeAICitation: (() -> Void)? = nil
     var onActiveHeadingChange: ((Int) -> Void)? = nil
-    var onOpenRelativeLink: ((String) -> Void)? = nil
+    var onOpenRelativeLink: ((String, Bool) -> Void)? = nil
     var onReceiveAICitationSelection: ((Int, Int, String, Bool) -> Void)? = nil
     var onExternalDiffHint: ((Int?, Bool, Int) -> Void)? = nil
+    var onUserScroll: ((Double) -> Void)? = nil
+    var onFocus: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -114,9 +122,12 @@ struct MarkdownPreviewView: NSViewRepresentable {
         config.userContentController.add(weakHandler, name: "aiCitation")
         config.userContentController.add(weakHandler, name: "copyRichHTML")
         config.userContentController.add(weakHandler, name: "externalDiffReport")
+        config.userContentController.add(weakHandler, name: "previewScroll")
+        config.userContentController.add(weakHandler, name: "paneFocused")
 
         let webView = ZoomablePreviewWebView(frame: .zero, configuration: config)
         webView.onZoomStep = onZoomStep
+        webView.onFocus = onFocus
         let coordinator = context.coordinator
         webView.onRequestAICitation = { [weak coordinator] includeSnippet in
             coordinator?.triggerAICitationExtraction(includeSnippet: includeSnippet)
@@ -143,6 +154,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         coordinator.onOpenRelativeLink = onOpenRelativeLink
         coordinator.onReceiveAICitationSelection = onReceiveAICitationSelection
         coordinator.onExternalDiffHint = onExternalDiffHint
+        coordinator.onUserScroll = onUserScroll
+        coordinator.onFocus = onFocus
         coordinator.lastOutlineJumpID = outlineJumpRequestID
         coordinator.lastPreviewJumpID = previewJumpRequestID
         if let pdfID = exportPDFRequestID {
@@ -165,6 +178,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         let coordinator = context.coordinator
         if let zoomWebView = webView as? ZoomablePreviewWebView {
             zoomWebView.onZoomStep = onZoomStep
+            zoomWebView.onFocus = onFocus
             zoomWebView.onRequestAICitation = { [weak coordinator] includeSnippet in
                 coordinator?.triggerAICitationExtraction(includeSnippet: includeSnippet)
             }
@@ -178,6 +192,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         coordinator.onOpenRelativeLink = onOpenRelativeLink
         coordinator.onReceiveAICitationSelection = onReceiveAICitationSelection
         coordinator.onExternalDiffHint = onExternalDiffHint
+        coordinator.onUserScroll = onUserScroll
+        coordinator.onFocus = onFocus
         coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.resolvedHTMLTemplate)
         coordinator.updateTheme(theme)
         coordinator.updateContent(markdown, kind: fileKind, tabID: tabID, externalReloadVersion: externalReloadVersion)
@@ -204,9 +220,11 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var onConsumeRichCopy: (() -> Void)?
         var onConsumeAICitation: (() -> Void)?
         var onActiveHeadingChange: ((Int) -> Void)?
-        var onOpenRelativeLink: ((String) -> Void)?
+        var onOpenRelativeLink: ((String, Bool) -> Void)?
         var onReceiveAICitationSelection: ((Int, Int, String, Bool) -> Void)?
         var onExternalDiffHint: ((Int?, Bool, Int) -> Void)?
+        var onUserScroll: ((Double) -> Void)?
+        var onFocus: (() -> Void)?
         var pendingMarkdown: String = ""
         var pendingFileKind: FileKind = .markdown
         var pendingTheme: AppTheme = .dark
@@ -216,6 +234,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         private var lastRenderedKind: FileKind?
         private var lastAppliedTheme: AppTheme?
         private var lastScrollFraction: Double = -1
+        private var lastUserReportedFraction: Double = -1
+        private var lastUserScrollAt: Date = .distantPast
         private var lastAppliedMaxWidth: Double = -1
         private var debounceWorkItem: DispatchWorkItem?
         var lastOutlineJumpID: UUID?
@@ -234,8 +254,25 @@ struct MarkdownPreviewView: NSViewRepresentable {
                 onActiveHeadingChange?(num.intValue)
                 return
             }
-            if message.name == "openRelativeLink", let href = message.body as? String {
-                onOpenRelativeLink?(href)
+            if message.name == "paneFocused" {
+                onFocus?()
+                return
+            }
+            if message.name == "previewScroll", let num = message.body as? NSNumber {
+                let frac = min(max(num.doubleValue, 0.0), 1.0)
+                lastUserReportedFraction = frac
+                lastScrollFraction = frac
+                lastUserScrollAt = Date()
+                onUserScroll?(frac)
+                return
+            }
+            if message.name == "openRelativeLink" {
+                if let dict = message.body as? [String: Any], let href = dict["href"] as? String {
+                    let inSplit = (dict["inSplit"] as? Bool) ?? false
+                    onOpenRelativeLink?(href, inSplit)
+                } else if let href = message.body as? String {
+                    onOpenRelativeLink?(href, false)
+                }
                 return
             }
             if message.name == "aiCitation", let dict = message.body as? [String: Any] {
@@ -352,6 +389,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
             if navigationAction.navigationType == .linkActivated,
                let url = navigationAction.request.url {
                 if url.isFileURL {
+                    let inSplit = NSEvent.modifierFlags.contains(.option)
                     let basePath = currentBaseURL?.standardizedFileURL.path ?? ""
                     let targetPath = url.standardizedFileURL.path
                     if !basePath.isEmpty && targetPath.hasPrefix(basePath) {
@@ -360,9 +398,9 @@ struct MarkdownPreviewView: NSViewRepresentable {
                         if let frag = url.fragment, !frag.isEmpty {
                             rel += "#\(frag)"
                         }
-                        onOpenRelativeLink?(rel)
+                        onOpenRelativeLink?(rel, inSplit)
                     } else {
-                        onOpenRelativeLink?(targetPath)
+                        onOpenRelativeLink?(targetPath, inSplit)
                     }
                     decisionHandler(.cancel)
                     return
@@ -436,6 +474,9 @@ struct MarkdownPreviewView: NSViewRepresentable {
 
         func updateScroll(_ fraction: Double) {
             guard isLoaded, let webView = webView else { return }
+            if Date().timeIntervalSince(lastUserScrollAt) < 0.14 && abs(fraction - lastUserReportedFraction) < 0.015 {
+                return
+            }
             if abs(fraction - lastScrollFraction) < 0.004 { return }
             lastScrollFraction = fraction
             webView.evaluateJavaScript("window.syncScroll(\(fraction));", completionHandler: nil)
@@ -4169,7 +4210,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
       };
 
+      let _suppressScrollReportUntil = 0;
+
       window.syncScroll = function(fraction) {
+        _suppressScrollReportUntil = Date.now() + 140;
         const maxScroll = Math.max(document.documentElement.scrollHeight - window.innerHeight, 0);
         window.scrollTo({ top: maxScroll * fraction, behavior: "auto" });
       };
@@ -4244,7 +4288,16 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
       };
 
+      document.addEventListener("mousedown", function() {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.paneFocused) {
+          window.webkit.messageHandlers.paneFocused.postMessage(true);
+        }
+      }, true);
+
       document.addEventListener("contextmenu", function(e) {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.paneFocused) {
+          window.webkit.messageHandlers.paneFocused.postMessage(true);
+        }
         _lastContextTarget = e.target;
       }, true);
 
@@ -4253,8 +4306,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
         if (!a) return;
         const rawHref = a.getAttribute("href") || "";
         if (!rawHref) return;
+        const inSplit = !!e.altKey;
         if (rawHref.startsWith("#")) {
           e.preventDefault();
+          if (inSplit && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openRelativeLink) {
+            window.webkit.messageHandlers.openRelativeLink.postMessage({ href: rawHref, inSplit: true });
+            return;
+          }
           const slug = decodeURIComponent(rawHref.slice(1));
           const b64 = btoa(unescape(encodeURIComponent(slug)));
           window.scrollToAnchorSlug(b64);
@@ -4263,7 +4321,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         if (!/^(?:https?:|mailto:|tel:|javascript:)/i.test(rawHref)) {
           e.preventDefault();
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openRelativeLink) {
-            window.webkit.messageHandlers.openRelativeLink.postMessage(rawHref);
+            window.webkit.messageHandlers.openRelativeLink.postMessage({ href: rawHref, inSplit: inSplit });
           }
         }
       });
@@ -4642,11 +4700,17 @@ struct MarkdownPreviewView: NSViewRepresentable {
       }
 
       window.addEventListener("scroll", function() {
-        if (Date.now() < _suppressHeadingSpyUntil) return;
         if (_headingScrollRaf) return;
         _headingScrollRaf = requestAnimationFrame(function() {
           _headingScrollRaf = 0;
-          reportActiveHeading(false);
+          if (Date.now() >= _suppressHeadingSpyUntil) {
+            reportActiveHeading(false);
+          }
+          if (Date.now() >= _suppressScrollReportUntil && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.previewScroll) {
+            const maxScroll = Math.max(document.documentElement.scrollHeight - window.innerHeight, 0);
+            const frac = maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 0;
+            window.webkit.messageHandlers.previewScroll.postMessage(frac);
+          }
         });
       }, { passive: true });
 

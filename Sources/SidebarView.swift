@@ -178,6 +178,9 @@ struct SidebarView: View {
                             FlatSidebarRowView(
                                 row: row,
                                 selectedFileURL: state.currentFileURL,
+                                companionSplitFileURL: state.activeTab.isPairedSplit
+                                    ? (state.activeTab.effectiveFocusedSlot == .primary ? state.activeTab.secondary?.fileURL : state.activeTab.primary.fileURL)
+                                    : nil,
                                 palette: p,
                                 onToggleFolder: { url in
                                     store.toggleFolder(url)
@@ -186,10 +189,18 @@ struct SidebarView: View {
                                     store.toggleFullTextFileGroup(url)
                                 },
                                 onOpenFile: { url in
-                                    state.openFile(url: url)
+                                    if NSEvent.modifierFlags.contains(.option) {
+                                        state.openInSplit(url: url)
+                                    } else {
+                                        state.openFile(url: url)
+                                    }
                                 },
                                 onOpenFullTextHit: { url, line in
-                                    state.openFile(url: url, targetLine: line, highlightTerm: queryTrimmed)
+                                    if NSEvent.modifierFlags.contains(.option) {
+                                        state.openInSplit(url: url, targetLine: line, highlightTerm: queryTrimmed)
+                                    } else {
+                                        state.openFile(url: url, targetLine: line, highlightTerm: queryTrimmed)
+                                    }
                                 },
                                 state: state
                             )
@@ -233,6 +244,7 @@ private struct SidebarHeaderButton: View {
 private struct FlatSidebarRowView: View {
     let row: FlatSidebarRow
     let selectedFileURL: URL?
+    let companionSplitFileURL: URL?
     let palette: ThemePalette
     let onToggleFolder: (URL) -> Void
     let onToggleFullTextGroup: (URL) -> Void
@@ -316,13 +328,14 @@ private struct FlatSidebarRowView: View {
 
         case .file(let node):
             let isSelected = (selectedFileURL?.standardizedFileURL == node.url.standardizedFileURL)
+            let isCompanion = !isSelected && (companionSplitFileURL?.standardizedFileURL == node.url.standardizedFileURL)
             Button {
                 onOpenFile(node.url)
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: iconName(for: node.fileKind))
                         .font(.system(size: 11.5))
-                        .foregroundStyle(iconColor(for: node.fileKind, isSelected: isSelected))
+                        .foregroundStyle(iconColor(for: node.fileKind, isSelected: isSelected || isCompanion))
                         .frame(width: 15)
                     Text(node.name)
                         .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
@@ -330,20 +343,27 @@ private struct FlatSidebarRowView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
+                    if isCompanion {
+                        Image(systemName: "square.split.2x1")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.accent.opacity(0.75))
+                    }
                 }
                 .padding(.leading, CGFloat(row.depth) * 12 + 22)
                 .padding(.trailing, 8)
                 .padding(.vertical, 5)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? palette.activeTabBg : (hover.isHovered ? palette.surfaceHover : Color.clear))
+                        .fill(isSelected ? palette.activeTabBg : (isCompanion ? palette.accentSoftBg.opacity(0.45) : (hover.isHovered ? palette.surfaceHover : Color.clear)))
                 )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .onHover { hover.isHovered = $0 }
-            .help(node.name)
+            .help("\(node.name)（按住 ⌥ 点击可在分屏中打开）")
             .contextMenu {
+                Button("在分屏中对照打开 (⌥+点击)") { state.openInSplit(url: node.url) }
+                Divider()
                 Button("重命名…") { state.renameFileOrFolder(node.url) }
                 Divider()
                 Button("复制") { state.copyFileToClipboard(node.url) }
@@ -407,6 +427,8 @@ private struct FlatSidebarRowView: View {
             .onHover { hover.isHovered = $0 }
             .help(relativePath)
             .contextMenu {
+                Button("在分屏中对照打开 (⌥+点击)") { state.openInSplit(url: node.url) }
+                Divider()
                 Button("重命名…") { state.renameFileOrFolder(node.url) }
                 Divider()
                 Button("复制") { state.copyFileToClipboard(node.url) }
@@ -458,7 +480,9 @@ private struct FlatSidebarRowView: View {
             .onHover { hover.isHovered = $0 }
             .help(relativePath)
             .contextMenu {
-                Button("打开文件") { onOpenFile(node.url) }
+                Button("打开文件") { state.openFile(url: node.url) }
+                Button("在分屏中对照打开") { state.openInSplit(url: node.url) }
+                Divider()
                 Button("复制相对路径") { state.copyRelativePath(node.url) }
                 Button("在访达中显示") { state.revealInFinder(node.url) }
             }

@@ -497,9 +497,12 @@ struct PDFPreviewView: View {
     let tabID: UUID
     let url: URL
     @ObservedObject var state: AppState
+    var slot: SplitPaneSlot = .primary
     @StateObject private var model = PDFViewerModel()
 
     private var p: ThemePalette { state.theme.palette }
+    private var pane: PaneDocument { state.pane(for: slot) }
+    private var isSlotFocused: Bool { state.activeTab.effectiveFocusedSlot == slot }
 
     private var fileSizeText: String {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -538,15 +541,15 @@ struct PDFPreviewView: View {
                         state: state,
                         model: model,
                         theme: state.theme,
-                        zoom: state.imageZoom,
-                        fitToWindow: state.imageFitToWindow,
+                        zoom: pane.imageZoom,
+                        fitToWindow: pane.imageFitToWindow,
                         isContinuous: model.isContinuous,
-                        reloadVersion: state.activeTab.reloadVersion,
+                        reloadVersion: pane.reloadVersion,
                         activeTool: model.activeTool,
                         activeColor: model.activeColor
                     )
 
-                    if state.isPDFSearchVisible {
+                    if state.isPDFSearchVisible && isSlotFocused {
                         PDFSearchBarView(model: model, state: state, palette: p)
                             .padding(.top, 10)
                             .padding(.trailing, 14)
@@ -555,6 +558,9 @@ struct PDFPreviewView: View {
                 }
             }
         }
+        .simultaneousGesture(TapGesture().onEnded {
+            state.focusSplitPane(slot)
+        })
         .onAppear {
             model.appState = state
             model.tabID = tabID
@@ -563,12 +569,12 @@ struct PDFPreviewView: View {
             model.tabID = newID
         }
         .onChange(of: state.pdfSearchNextID) { _ in
-            if state.currentFileKind.isPDF {
+            if isSlotFocused && state.currentFileKind.isPDF {
                 model.stepSearch(delta: 1)
             }
         }
         .onChange(of: state.pdfSearchPrevID) { _ in
-            if state.currentFileKind.isPDF {
+            if isSlotFocused && state.currentFileKind.isPDF {
                 model.stepSearch(delta: -1)
             }
         }
@@ -771,8 +777,8 @@ struct PDFPreviewView: View {
             .accessibilityLabel(Text("切换连续滚动或单页模式"))
 
             Button {
-                state.imageFitToWindow = true
-                state.imageZoom = 1.0
+                state.focusSplitPane(slot)
+                state.updatePane(slot) { $0.imageFitToWindow = true; $0.imageZoom = 1.0 }
             } label: {
                 Text("适应")
                     .font(.system(size: 11, weight: .medium))
@@ -780,9 +786,9 @@ struct PDFPreviewView: View {
                     .frame(height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(state.imageFitToWindow ? p.accentSoftBg : p.surfaceHover)
+                            .fill(pane.imageFitToWindow ? p.accentSoftBg : p.surfaceHover)
                     )
-                    .foregroundStyle(state.imageFitToWindow ? p.accent : p.textSecondary)
+                    .foregroundStyle(pane.imageFitToWindow ? p.accent : p.textSecondary)
             }
             .buttonStyle(.plain)
             .help("适应窗口宽度 (⌥⌘0)")
@@ -793,11 +799,14 @@ struct PDFPreviewView: View {
                     helpText: "缩小 (⌘-)",
                     palette: p
                 ) {
-                    state.imageFitToWindow = false
-                    state.imageZoom = max(0.3, round((state.imageZoom - 0.15) * 20) / 20)
+                    state.focusSplitPane(slot)
+                    state.updatePane(slot) {
+                        $0.imageFitToWindow = false
+                        $0.imageZoom = max(0.3, round(($0.imageZoom - 0.15) * 20) / 20)
+                    }
                 }
 
-                Text("\(Int(round(state.imageZoom * 100)))%")
+                Text("\(Int(round(pane.imageZoom * 100)))%")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(p.textMuted)
                     .frame(width: 36, alignment: .center)
@@ -807,8 +816,11 @@ struct PDFPreviewView: View {
                     helpText: "放大 (⌘+)",
                     palette: p
                 ) {
-                    state.imageFitToWindow = false
-                    state.imageZoom = min(4.0, round((state.imageZoom + 0.15) * 20) / 20)
+                    state.focusSplitPane(slot)
+                    state.updatePane(slot) {
+                        $0.imageFitToWindow = false
+                        $0.imageZoom = min(4.0, round(($0.imageZoom + 0.15) * 20) / 20)
+                    }
                 }
             }
         }

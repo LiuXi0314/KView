@@ -20,7 +20,7 @@ private struct QuickOpenSearchField: NSViewRepresentable {
     var theme: AppTheme
     var onMoveUp: () -> Void
     var onMoveDown: () -> Void
-    var onSubmit: () -> Void
+    var onSubmit: (Bool) -> Void
     var onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -34,7 +34,7 @@ private struct QuickOpenSearchField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = NSFont.systemFont(ofSize: 15, weight: .regular)
-        field.placeholderString = "输入文件名或路径快速跳转…"
+        field.placeholderString = "输入文件名快速跳转（按住 ⌥ 回车或点击可在分屏打开）…"
         field.delegate = context.coordinator
         field.textColor = theme.palette.nsEditorText
         DispatchQueue.main.async {
@@ -69,8 +69,9 @@ private struct QuickOpenSearchField: NSViewRepresentable {
                 parent.onMoveDown()
                 return true
             }
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                parent.onSubmit()
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) {
+                let inSplit = NSEvent.modifierFlags.contains(.option)
+                parent.onSubmit(inSplit)
                 return true
             }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
@@ -98,8 +99,11 @@ struct QuickOpenView: View {
             }
         }
         for tab in state.tabs {
-            if let url = tab.fileURL, seen.insert(url).inserted {
-                pool.append((url, url.lastPathComponent, tab.fileKind))
+            if let url = tab.primary.fileURL, seen.insert(url).inserted {
+                pool.append((url, url.lastPathComponent, tab.primary.fileKind))
+            }
+            if let sec = tab.secondary, let url = sec.fileURL, seen.insert(url).inserted {
+                pool.append((url, url.lastPathComponent, sec.fileKind))
             }
         }
 
@@ -175,13 +179,17 @@ struct QuickOpenView: View {
         }
     }
 
-    private func openSelected() {
+    private func openSelected(inSplit: Bool = false) {
         let list = candidates
         guard !list.isEmpty else { return }
         let idx = min(max(model.selectedIndex, 0), list.count - 1)
         let target = list[idx]
         state.closeQuickOpen()
-        state.openFile(url: target.url)
+        if inSplit {
+            state.openInSplit(url: target.url)
+        } else {
+            state.openFile(url: target.url)
+        }
     }
 
     var body: some View {
@@ -212,7 +220,7 @@ struct QuickOpenView: View {
                             guard !items.isEmpty else { return }
                             model.selectedIndex = (safeIndex + 1) % items.count
                         },
-                        onSubmit: { openSelected() },
+                        onSubmit: { inSplit in openSelected(inSplit: inSplit) },
                         onCancel: { state.closeQuickOpen() }
                     )
                     .frame(height: 24)
@@ -261,7 +269,7 @@ struct QuickOpenView: View {
                                     let selected = (idx == safeIndex)
                                     Button {
                                         model.selectedIndex = idx
-                                        openSelected()
+                                        openSelected(inSplit: NSEvent.modifierFlags.contains(.option))
                                     } label: {
                                         HStack(spacing: 9) {
                                             Image(systemName: iconName(for: item.fileKind))

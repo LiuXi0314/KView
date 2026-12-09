@@ -143,17 +143,20 @@ private final class PinchZoomState: ObservableObject {
 struct ImagePreviewView: View {
     let url: URL
     @ObservedObject var state: AppState
+    var slot: SplitPaneSlot = .primary
     @StateObject private var loader = ImagePreviewLoader()
     @StateObject private var pinchState = PinchZoomState()
 
     private var p: ThemePalette { state.theme.palette }
+
+    private var pane: PaneDocument { state.pane(for: slot) }
 
     private var isSVG: Bool {
         url.pathExtension.lowercased() == "svg"
     }
 
     private var isOneHundredPercentActive: Bool {
-        !state.imageFitToWindow && abs(state.imageZoom - 1.0) < 0.01
+        !pane.imageFitToWindow && abs(pane.imageZoom - 1.0) < 0.01
     }
 
     var body: some View {
@@ -192,8 +195,8 @@ struct ImagePreviewView: View {
                 .help("切换透明背景棋盘格底纹")
 
                 Button {
-                    state.imageFitToWindow = true
-                    state.imageZoom = 1.0
+                    state.focusSplitPane(slot)
+                    state.updatePane(slot) { $0.imageFitToWindow = true; $0.imageZoom = 1.0 }
                 } label: {
                     Text("适应窗口")
                         .font(.system(size: 11, weight: .medium))
@@ -201,15 +204,15 @@ struct ImagePreviewView: View {
                         .padding(.vertical, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(state.imageFitToWindow ? p.accentSoftBg : p.surfaceHover)
+                                .fill(pane.imageFitToWindow ? p.accentSoftBg : p.surfaceHover)
                         )
-                        .foregroundStyle(state.imageFitToWindow ? p.accent : p.textSecondary)
+                        .foregroundStyle(pane.imageFitToWindow ? p.accent : p.textSecondary)
                 }
                 .buttonStyle(.plain)
 
                 Button {
-                    state.imageFitToWindow = false
-                    state.imageZoom = 1.0
+                    state.focusSplitPane(slot)
+                    state.updatePane(slot) { $0.imageFitToWindow = false; $0.imageZoom = 1.0 }
                 } label: {
                     Text("100%")
                         .font(.system(size: 11, weight: isOneHundredPercentActive ? .medium : .regular, design: .monospaced))
@@ -225,8 +228,11 @@ struct ImagePreviewView: View {
 
                 HStack(spacing: 6) {
                     Button {
-                        state.imageFitToWindow = false
-                        state.imageZoom = max(0.2, state.imageZoom - 0.2)
+                        state.focusSplitPane(slot)
+                        state.updatePane(slot) {
+                            $0.imageFitToWindow = false
+                            $0.imageZoom = max(0.2, $0.imageZoom - 0.2)
+                        }
                     } label: {
                         Image(systemName: "minus.magnifyingglass")
                             .font(.system(size: 11.5))
@@ -236,10 +242,13 @@ struct ImagePreviewView: View {
 
                     Slider(
                         value: Binding(
-                            get: { state.imageZoom },
-                            set: {
-                                state.imageFitToWindow = false
-                                state.imageZoom = $0
+                            get: { pane.imageZoom },
+                            set: { newVal in
+                                state.focusSplitPane(slot)
+                                state.updatePane(slot) {
+                                    $0.imageFitToWindow = false
+                                    $0.imageZoom = newVal
+                                }
                             }
                         ),
                         in: 0.2...4.0
@@ -248,8 +257,11 @@ struct ImagePreviewView: View {
                     .tint(p.accent)
 
                     Button {
-                        state.imageFitToWindow = false
-                        state.imageZoom = min(4.0, state.imageZoom + 0.2)
+                        state.focusSplitPane(slot)
+                        state.updatePane(slot) {
+                            $0.imageFitToWindow = false
+                            $0.imageZoom = min(4.0, $0.imageZoom + 0.2)
+                        }
                     } label: {
                         Image(systemName: "plus.magnifyingglass")
                             .font(.system(size: 11.5))
@@ -257,7 +269,7 @@ struct ImagePreviewView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Text("\(Int(round(state.imageZoom * 100)))%")
+                    Text("\(Int(round(pane.imageZoom * 100)))%")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(p.textMuted)
                         .frame(width: 38, alignment: .trailing)
@@ -282,16 +294,17 @@ struct ImagePreviewView: View {
                     if isSVG {
                         SVGImageWebView(
                             url: url,
-                            zoom: state.imageFitToWindow ? 1.0 : state.imageZoom,
+                            zoom: pane.imageFitToWindow ? 1.0 : pane.imageZoom,
                             bgHex: p.svgPreviewBgHex,
                             showCheckerboard: loader.showCheckerboard,
-                            reloadVersion: state.activeTab.reloadVersion,
+                            reloadVersion: pane.reloadVersion,
                             onZoomStep: { delta in
+                                state.focusSplitPane(slot)
                                 state.stepPreviewZoom(by: delta)
                             }
                         )
                     } else if let img = loader.asset?.image {
-                        if state.imageFitToWindow {
+                        if pane.imageFitToWindow {
                             Image(nsImage: img)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
@@ -302,8 +315,8 @@ struct ImagePreviewView: View {
                                 Image(nsImage: img)
                                     .resizable()
                                     .frame(
-                                        width: img.size.width * state.imageZoom,
-                                        height: img.size.height * state.imageZoom
+                                        width: img.size.width * pane.imageZoom,
+                                        height: img.size.height * pane.imageZoom
                                     )
                                     .padding(32)
                                     .frame(
@@ -326,18 +339,25 @@ struct ImagePreviewView: View {
                         }
                     }
                 }
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded {
+                    state.focusSplitPane(slot)
+                })
                 .onHover { hovering in
                     loader.isViewportHovered = hovering
                 }
                 .gesture(
                     MagnificationGesture()
                         .onChanged { value in
+                            state.focusSplitPane(slot)
                             if pinchState.baseZoom == nil {
-                                pinchState.baseZoom = state.imageZoom
+                                pinchState.baseZoom = pane.imageZoom
                             }
                             let base = pinchState.baseZoom ?? 1.0
-                            state.imageFitToWindow = false
-                            state.imageZoom = min(max(base * Double(value), 0.2), 4.0)
+                            state.updatePane(slot) {
+                                $0.imageFitToWindow = false
+                                $0.imageZoom = min(max(base * Double(value), 0.2), 4.0)
+                            }
                         }
                         .onEnded { _ in
                             pinchState.baseZoom = nil
@@ -347,18 +367,19 @@ struct ImagePreviewView: View {
         }
         .onAppear {
             loader.onZoomStep = { delta in
+                state.focusSplitPane(slot)
                 state.stepPreviewZoom(by: delta)
             }
             loader.startScrollMonitorIfNeeded()
-            loader.load(url: url, reloadVersion: state.activeTab.reloadVersion)
+            loader.load(url: url, reloadVersion: pane.reloadVersion)
         }
         .onDisappear {
             loader.stopScrollMonitor()
         }
         .onChange(of: url) { newURL in
-            loader.load(url: newURL, reloadVersion: state.activeTab.reloadVersion)
+            loader.load(url: newURL, reloadVersion: pane.reloadVersion)
         }
-        .onChange(of: state.activeTab.reloadVersion) { newVersion in
+        .onChange(of: pane.reloadVersion) { newVersion in
             loader.load(url: url, reloadVersion: newVersion)
         }
     }

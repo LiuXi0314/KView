@@ -118,8 +118,12 @@ struct KViewApp: App {
 
                 Divider()
 
-                Button("关闭当前标签页") { state.closeActiveTab() }
+                Button(state.activeTab.isSplit ? "关闭当前焦点分屏" : "关闭当前标签页") { state.closeActiveTab() }
                     .keyboardShortcut("w", modifiers: .command)
+
+                if state.activeTab.isPairedSplit {
+                    Button("整组关闭当前分屏标签") { state.closeTab(state.activeTabID) }
+                }
 
                 Button("关闭其他标签页") { state.closeOtherTabs(keeping: state.activeTabID) }
                     .disabled(state.tabs.count <= 1)
@@ -211,6 +215,51 @@ struct KViewApp: App {
                     }
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button(
+                    state.activeTab.isPairedSplit
+                        ? "拆分为两个独立标签页"
+                        : (state.activeTab.isSplitPickerPresented ? "取消分屏选择" : "应用内分屏对照展示…")
+                ) {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        state.toggleSplitForActiveTab()
+                    }
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+
+                Button("镜像当前文档双屏对照") {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        state.mirrorCurrentPaneIntoSplit()
+                    }
+                }
+
+                Button("切换左右 / 上下分屏方向") {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        state.toggleSplitOrientation()
+                    }
+                }
+                .disabled(!state.activeTab.isSplit)
+
+                Button("互换主副分屏位置") {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        state.swapSplitPanes()
+                    }
+                }
+                .disabled(!state.activeTab.isPairedSplit)
+
+                Button(state.activeTab.isLinkedScrollEnabled ? "关闭双屏同步滚动锁" : "开启双屏同步滚动锁") {
+                    state.toggleLinkedScroll()
+                }
+                .disabled(!state.activeTab.isPairedSplit)
+
+                Button("重置分屏比例 (50:50)") {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        state.resetSplitRatio()
+                    }
+                }
+                .disabled(!state.activeTab.isSplit)
 
                 Divider()
 

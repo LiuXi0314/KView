@@ -171,7 +171,10 @@ final class LineNumberGutterView: NSView {
 }
 
 final class EditorScrollView: NSScrollView {
+    var onFocus: (() -> Void)?
+
     override func mouseDown(with event: NSEvent) {
+        onFocus?()
         if let textView = documentView as? NSTextView {
             window?.makeFirstResponder(textView)
             let endLoc = (textView.string as NSString).length
@@ -248,8 +251,14 @@ final class DroppableTextView: NSTextView {
     var onFormat: (() -> Void)?
     var onFormatSortedJSON: (() -> Void)?
     var onToggleLineNumbers: (() -> Void)?
+    var onFocus: (() -> Void)?
     var isJSONDocument: Bool = false
     var showLineNumbers: Bool = false
+
+    override func mouseDown(with event: NSEvent) {
+        onFocus?()
+        super.mouseDown(with: event)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let baseMenu = super.menu(for: event) ?? NSMenu()
@@ -333,8 +342,10 @@ struct DarkTextEditor: NSViewRepresentable {
     var outlineJumpRange: NSRange? = nil
     var outlineJumpRequestID: UUID = UUID()
     var showLineNumbers: Bool = false
+    var syncScrollFraction: Double? = nil
     var onToggleLineNumbers: (() -> Void)? = nil
     var onScroll: (Double) -> Void
+    var onFocus: (() -> Void)? = nil
     var onVisibleCharOffset: ((Int) -> Void)? = nil
     var onFileDrop: ([URL]) -> Void
     var onFormat: () -> Void
@@ -347,6 +358,7 @@ struct DarkTextEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> EditorContainerView {
         let p = theme.palette
         let scrollView = EditorScrollView()
+        scrollView.onFocus = onFocus
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -361,6 +373,7 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.onFormat = onFormat
         textView.onFormatSortedJSON = onFormatSortedJSON
         textView.onToggleLineNumbers = onToggleLineNumbers
+        textView.onFocus = onFocus
         textView.showLineNumbers = showLineNumbers
         textView.isJSONDocument = (fileKind == .code(language: "json"))
         textView.isEditable = true
@@ -448,6 +461,8 @@ struct DarkTextEditor: NSViewRepresentable {
         textView.onFormat = onFormat
         textView.onFormatSortedJSON = onFormatSortedJSON
         textView.onToggleLineNumbers = onToggleLineNumbers
+        textView.onFocus = onFocus
+        scrollView.onFocus = onFocus
         textView.showLineNumbers = showLineNumbers
         textView.isJSONDocument = (fileKind == .code(language: "json"))
         context.coordinator.gutterView?.onToggleLineNumbers = onToggleLineNumbers
@@ -538,6 +553,8 @@ struct DarkTextEditor: NSViewRepresentable {
             context.coordinator.scrollToAndSelect(active)
         } else if outlineJumpRequested, let target = outlineJumpRange {
             context.coordinator.scrollToAndSelect(target)
+        } else if let targetFraction = syncScrollFraction {
+            context.coordinator.applyExternalScrollFraction(targetFraction)
         }
 
         context.coordinator.lastTabID = tabID
@@ -571,7 +588,26 @@ struct DarkTextEditor: NSViewRepresentable {
         var lastOutlineJumpID: UUID?
         var isProgrammaticUpdate = false
         private var lastReportedScrollFraction: Double = -1
+        private var lastUserScrollAt: Date = .distantPast
         private var highlightWorkItem: DispatchWorkItem?
+
+        func applyExternalScrollFraction(_ fraction: Double) {
+            guard Date().timeIntervalSince(lastUserScrollAt) >= 0.14,
+                  abs(fraction - lastReportedScrollFraction) >= 0.008,
+                  let scrollView = scrollView,
+                  let docView = scrollView.documentView else { return }
+            let visibleHeight = scrollView.contentView.bounds.height
+            let totalHeight = docView.bounds.height
+            let maxOffset = max(totalHeight - visibleHeight, 0)
+            guard maxOffset > 1 else { return }
+            let targetY = maxOffset * CGFloat(min(max(fraction, 0), 1))
+            isProgrammaticUpdate = true
+            lastReportedScrollFraction = fraction
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            gutterView?.needsDisplay = true
+            isProgrammaticUpdate = false
+        }
 
         /// Forces TextKit 1 to sync container width, lay out the visible rect, and repaint so switching tabs never blanks out.
         func ensureVisibleLayout(resetScrollToTop: Bool) {
@@ -719,6 +755,7 @@ struct DarkTextEditor: NSViewRepresentable {
             let fraction = min(max(currentOffset / maxOffset, 0.0), 1.0)
             if abs(fraction - lastReportedScrollFraction) >= 0.0015 {
                 lastReportedScrollFraction = fraction
+                lastUserScrollAt = Date()
                 parent.onScroll(fraction)
             }
 

@@ -170,7 +170,36 @@ struct FileNode: Identifiable, Hashable {
     }
 }
 
-struct DocumentTab: Identifiable, Equatable {
+enum SplitPaneSlot: String, CaseIterable, Identifiable {
+    case primary
+    case secondary
+
+    var id: String { rawValue }
+
+    var opposite: SplitPaneSlot {
+        self == .primary ? .secondary : .primary
+    }
+}
+
+enum SplitOrientation: String, CaseIterable, Identifiable {
+    case horizontal = "左右并排"
+    case vertical = "上下堆叠"
+
+    var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .horizontal: return "rectangle.split.2x1"
+        case .vertical: return "rectangle.split.1x2"
+        }
+    }
+
+    var toggled: SplitOrientation {
+        self == .horizontal ? .vertical : .horizontal
+    }
+}
+
+struct PaneDocument: Identifiable, Equatable {
     let id: UUID
     var fileURL: URL?
     var fileKind: FileKind
@@ -183,6 +212,7 @@ struct DocumentTab: Identifiable, Equatable {
     }
     var textVersion: Int = 0
     var isDirty: Bool
+    var viewMode: ViewMode
     var scrollFraction: Double
     var imageZoom: Double
     var imageFitToWindow: Bool
@@ -196,6 +226,7 @@ struct DocumentTab: Identifiable, Equatable {
         fileKind: FileKind = .markdown,
         text: String = "",
         isDirty: Bool = false,
+        viewMode: ViewMode = .previewOnly,
         scrollFraction: Double = 0.0,
         imageZoom: Double = 1.0,
         imageFitToWindow: Bool = true,
@@ -208,6 +239,7 @@ struct DocumentTab: Identifiable, Equatable {
         self.fileKind = fileKind
         self.text = text
         self.isDirty = isDirty
+        self.viewMode = viewMode
         self.scrollFraction = scrollFraction
         self.imageZoom = imageZoom
         self.imageFitToWindow = imageFitToWindow
@@ -221,8 +253,162 @@ struct DocumentTab: Identifiable, Equatable {
     }
 }
 
+struct DocumentTab: Identifiable, Equatable {
+    let id: UUID
+    var primary: PaneDocument
+    var secondary: PaneDocument?
+    var isSplitPickerPresented: Bool
+    var pickerTargetSlot: SplitPaneSlot
+    var focusedSlot: SplitPaneSlot
+    var splitOrientation: SplitOrientation
+    var splitRatio: Double
+    var isLinkedScrollEnabled: Bool
+
+    init(
+        id: UUID = UUID(),
+        primary: PaneDocument,
+        secondary: PaneDocument? = nil,
+        isSplitPickerPresented: Bool = false,
+        pickerTargetSlot: SplitPaneSlot = .secondary,
+        focusedSlot: SplitPaneSlot = .primary,
+        splitOrientation: SplitOrientation = .horizontal,
+        splitRatio: Double = 0.5,
+        isLinkedScrollEnabled: Bool = false
+    ) {
+        self.id = id
+        self.primary = primary
+        self.secondary = secondary
+        self.isSplitPickerPresented = isSplitPickerPresented
+        self.pickerTargetSlot = pickerTargetSlot
+        self.focusedSlot = focusedSlot
+        self.splitOrientation = splitOrientation
+        self.splitRatio = splitRatio
+        self.isLinkedScrollEnabled = isLinkedScrollEnabled
+    }
+
+    init(
+        id: UUID = UUID(),
+        fileURL: URL? = nil,
+        fileKind: FileKind = .markdown,
+        text: String = "",
+        isDirty: Bool = false,
+        viewMode: ViewMode = .previewOnly,
+        scrollFraction: Double = 0.0,
+        imageZoom: Double = 1.0,
+        imageFitToWindow: Bool = true,
+        lastKnownModDate: Date? = nil,
+        reloadVersion: Int = 0,
+        externalReloadVersion: Int = 0
+    ) {
+        let pane = PaneDocument(
+            fileURL: fileURL,
+            fileKind: fileKind,
+            text: text,
+            isDirty: isDirty,
+            viewMode: viewMode,
+            scrollFraction: scrollFraction,
+            imageZoom: imageZoom,
+            imageFitToWindow: imageFitToWindow,
+            lastKnownModDate: lastKnownModDate,
+            reloadVersion: reloadVersion,
+            externalReloadVersion: externalReloadVersion
+        )
+        self.init(id: id, primary: pane)
+    }
+
+    var isSplit: Bool {
+        secondary != nil || isSplitPickerPresented
+    }
+
+    var isPairedSplit: Bool {
+        secondary != nil
+    }
+
+    var effectiveFocusedSlot: SplitPaneSlot {
+        if focusedSlot == .secondary && secondary != nil {
+            return .secondary
+        }
+        return .primary
+    }
+
+    func pane(for slot: SplitPaneSlot) -> PaneDocument? {
+        slot == .primary ? primary : secondary
+    }
+
+    var focusedPane: PaneDocument {
+        get {
+            effectiveFocusedSlot == .secondary ? (secondary ?? primary) : primary
+        }
+        set {
+            if effectiveFocusedSlot == .secondary && secondary != nil {
+                secondary = newValue
+            } else {
+                primary = newValue
+            }
+        }
+    }
+
+    var fileURL: URL? {
+        get { focusedPane.fileURL }
+        set { focusedPane.fileURL = newValue }
+    }
+    var fileKind: FileKind {
+        get { focusedPane.fileKind }
+        set { focusedPane.fileKind = newValue }
+    }
+    var text: String {
+        get { focusedPane.text }
+        set { focusedPane.text = newValue }
+    }
+    var textVersion: Int { focusedPane.textVersion }
+    var isDirty: Bool {
+        get { focusedPane.isDirty }
+        set { focusedPane.isDirty = newValue }
+    }
+    var scrollFraction: Double {
+        get { focusedPane.scrollFraction }
+        set { focusedPane.scrollFraction = newValue }
+    }
+    var imageZoom: Double {
+        get { focusedPane.imageZoom }
+        set { focusedPane.imageZoom = newValue }
+    }
+    var imageFitToWindow: Bool {
+        get { focusedPane.imageFitToWindow }
+        set { focusedPane.imageFitToWindow = newValue }
+    }
+    var lastKnownModDate: Date? {
+        get { focusedPane.lastKnownModDate }
+        set { focusedPane.lastKnownModDate = newValue }
+    }
+    var reloadVersion: Int {
+        get { focusedPane.reloadVersion }
+        set { focusedPane.reloadVersion = newValue }
+    }
+    var externalReloadVersion: Int {
+        get { focusedPane.externalReloadVersion }
+        set { focusedPane.externalReloadVersion = newValue }
+    }
+
+    var anyPaneDirty: Bool {
+        (primary.isDirty && !primary.fileKind.isImage)
+            || ((secondary?.isDirty ?? false) && !(secondary?.fileKind.isImage ?? true))
+    }
+
+    var displayName: String {
+        if let sec = secondary {
+            return "\(primary.displayName) ┃ \(sec.displayName)"
+        }
+        if isSplitPickerPresented {
+            return "\(primary.displayName) ┃ 选择对照…"
+        }
+        return primary.displayName
+    }
+}
+
 struct ExternalDiffHint: Equatable {
     let tabID: UUID
+    let paneID: UUID
     let line: Int
     let isAboveViewport: Bool
     let changedCount: Int
@@ -256,8 +442,7 @@ final class AppState: ObservableObject {
     @Published var isOutlinePinned: Bool = false
     @Published var activeOutlineHeadingID: Int? = nil
     @Published var isQuickOpenVisible: Bool = false
-    @Published var viewMode: ViewMode = .previewOnly
-    private var autoSwitchedForBlankDraft: Bool = false
+    @Published var isSplitDropZoneTargeted: Bool = false
     @Published var formatRequestID: UUID = UUID()
     @Published var pendingFormatAction: EditorFormatAction?
     @Published var statusMessage: String?
@@ -433,6 +618,29 @@ final class AppState: ObservableObject {
         tabs[activeTabIndex]
     }
 
+    var viewMode: ViewMode {
+        get { activeTab.focusedPane.viewMode }
+        set { tabs[activeTabIndex].focusedPane.viewMode = newValue }
+    }
+
+    func pane(for slot: SplitPaneSlot) -> PaneDocument {
+        if slot == .secondary, let sec = activeTab.secondary {
+            return sec
+        }
+        return activeTab.primary
+    }
+
+    func updatePane(_ slot: SplitPaneSlot, _ mutate: (inout PaneDocument) -> Void) {
+        let idx = activeTabIndex
+        if slot == .secondary {
+            guard var sec = tabs[idx].secondary else { return }
+            mutate(&sec)
+            tabs[idx].secondary = sec
+        } else {
+            mutate(&tabs[idx].primary)
+        }
+    }
+
     var text: String {
         get { activeTab.text }
         set { tabs[activeTabIndex].text = newValue }
@@ -487,8 +695,275 @@ final class AppState: ObservableObject {
     }
 
     func setUserViewMode(_ mode: ViewMode) {
-        autoSwitchedForBlankDraft = false
         viewMode = mode
+    }
+
+    // MARK: - Coupled Split-Tab Management (Arc / Chrome Style)
+
+    func focusSplitPane(_ slot: SplitPaneSlot) {
+        let idx = activeTabIndex
+        guard slot == .primary || tabs[idx].secondary != nil else { return }
+        guard tabs[idx].focusedSlot != slot else { return }
+        tabs[idx].focusedSlot = slot
+        activeOutlineHeadingID = nil
+        if externalDiffHint?.paneID != tabs[idx].focusedPane.id {
+            externalDiffHint = nil
+        }
+        if isFindBarVisible {
+            recomputeFindMatches(resetIndex: true)
+        }
+    }
+
+    func toggleSplitForActiveTab() {
+        let idx = activeTabIndex
+        if tabs[idx].isPairedSplit {
+            unsplitTab(tabs[idx].id)
+            return
+        }
+        if tabs[idx].isSplitPickerPresented {
+            tabs[idx].isSplitPickerPresented = false
+            tabs[idx].pickerTargetSlot = .secondary
+            return
+        }
+        tabs[idx].pickerTargetSlot = .secondary
+        tabs[idx].isSplitPickerPresented = true
+    }
+
+    func presentPaneDocumentPicker(for slot: SplitPaneSlot) {
+        let idx = activeTabIndex
+        tabs[idx].pickerTargetSlot = slot
+        tabs[idx].isSplitPickerPresented = true
+    }
+
+    func cancelSplitPicker() {
+        let idx = activeTabIndex
+        tabs[idx].isSplitPickerPresented = false
+        tabs[idx].pickerTargetSlot = .secondary
+    }
+
+    func swapSplitPanes() {
+        let idx = activeTabIndex
+        guard let sec = tabs[idx].secondary else { return }
+        let pri = tabs[idx].primary
+        tabs[idx].primary = sec
+        tabs[idx].secondary = pri
+        tabs[idx].focusedSlot = tabs[idx].focusedSlot.opposite
+        showToast("已互换分屏位置")
+    }
+
+    func toggleSplitOrientation() {
+        let idx = activeTabIndex
+        guard tabs[idx].isSplit else { return }
+        let next = tabs[idx].splitOrientation.toggled
+        tabs[idx].splitOrientation = next
+        showToast("分屏布局：\(next.rawValue)")
+    }
+
+    func resetSplitRatio() {
+        let idx = activeTabIndex
+        guard tabs[idx].isSplit else { return }
+        tabs[idx].splitRatio = 0.5
+        showToast("分屏比例已重置为 50:50")
+    }
+
+    func setSplitRatio(_ ratio: Double) {
+        let idx = activeTabIndex
+        guard tabs[idx].isSplit else { return }
+        tabs[idx].splitRatio = min(max(ratio, 0.22), 0.78)
+    }
+
+    func toggleLinkedScroll() {
+        let idx = activeTabIndex
+        guard tabs[idx].isPairedSplit else { return }
+        tabs[idx].isLinkedScrollEnabled.toggle()
+        let enabled = tabs[idx].isLinkedScrollEnabled
+        if enabled {
+            let anchorFraction = tabs[idx].focusedPane.scrollFraction
+            if tabs[idx].effectiveFocusedSlot == .primary {
+                tabs[idx].secondary?.scrollFraction = anchorFraction
+            } else {
+                tabs[idx].primary.scrollFraction = anchorFraction
+            }
+        }
+        showToast(enabled ? "已开启双屏同步滚动锁" : "已关闭双屏同步滚动锁")
+    }
+
+    func updatePaneScroll(slot: SplitPaneSlot, fraction: Double) {
+        let clamped = min(max(fraction, 0.0), 1.0)
+        let idx = activeTabIndex
+        if slot == .secondary {
+            tabs[idx].secondary?.scrollFraction = clamped
+            if tabs[idx].isLinkedScrollEnabled {
+                tabs[idx].primary.scrollFraction = clamped
+            }
+        } else {
+            tabs[idx].primary.scrollFraction = clamped
+            if tabs[idx].isLinkedScrollEnabled {
+                tabs[idx].secondary?.scrollFraction = clamped
+            }
+        }
+    }
+
+    func mirrorCurrentPaneIntoSplit(in tabID: UUID? = nil) {
+        let targetID = tabID ?? activeTabID
+        guard let idx = tabs.firstIndex(where: { $0.id == targetID }) else { return }
+        let source = tabs[idx].primary
+        if let existingSec = tabs[idx].secondary, !confirmDiscardPaneIfNeeded(existingSec, inTabID: targetID) {
+            return
+        }
+        let cloned = PaneDocument(
+            fileURL: source.fileURL,
+            fileKind: source.fileKind,
+            text: source.text,
+            isDirty: source.isDirty,
+            viewMode: .previewOnly,
+            scrollFraction: source.scrollFraction,
+            imageZoom: source.imageZoom,
+            imageFitToWindow: source.imageFitToWindow,
+            lastKnownModDate: source.lastKnownModDate,
+            reloadVersion: source.reloadVersion,
+            externalReloadVersion: source.externalReloadVersion
+        )
+        tabs[idx].secondary = cloned
+        tabs[idx].isSplitPickerPresented = false
+        tabs[idx].focusedSlot = .secondary
+        selectTab(targetID)
+        showToast("已开启同文档双屏对照：\(source.displayName)")
+    }
+
+    func mergeTabIntoSplit(_ sourceTabID: UUID, into hostTabID: UUID? = nil, targetSlot: SplitPaneSlot = .secondary) {
+        let hostID = hostTabID ?? activeTabID
+        guard sourceTabID != hostID,
+              let srcIdx = tabs.firstIndex(where: { $0.id == sourceTabID }),
+              let hostIdxCheck = tabs.firstIndex(where: { $0.id == hostID }) else { return }
+        guard !tabs[srcIdx].isPairedSplit else {
+            showToast("目标已是复合分屏标签，请先拆分后再合并")
+            return
+        }
+        if targetSlot == .secondary, let existingSec = tabs[hostIdxCheck].secondary {
+            if !confirmDiscardPaneIfNeeded(existingSec, inTabID: hostID) { return }
+            pdfDocuments.removeValue(forKey: existingSec.id)
+        } else if targetSlot == .primary {
+            let existingPri = tabs[hostIdxCheck].primary
+            if !confirmDiscardPaneIfNeeded(existingPri, inTabID: hostID) { return }
+            pdfDocuments.removeValue(forKey: existingPri.id)
+        }
+
+        let incoming = tabs[srcIdx].primary
+        tabs.remove(at: srcIdx)
+        guard let newHostIdx = tabs.firstIndex(where: { $0.id == hostID }) else { return }
+        if targetSlot == .primary {
+            tabs[newHostIdx].primary = incoming
+        } else {
+            tabs[newHostIdx].secondary = incoming
+        }
+        tabs[newHostIdx].isSplitPickerPresented = false
+        tabs[newHostIdx].focusedSlot = targetSlot
+        selectTab(hostID)
+        showToast("已合并分屏：\(tabs[newHostIdx].displayName)")
+    }
+
+    func openInSplit(
+        url rawURL: URL,
+        targetSlot: SplitPaneSlot? = nil,
+        targetLine: Int? = nil,
+        headingAnchor: String? = nil,
+        highlightTerm: String? = nil
+    ) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: rawURL.path, isDirectory: &isDir) else { return }
+        if isDir.boolValue {
+            openFolder(url: rawURL)
+            return
+        }
+        let url = rawURL.standardizedFileURL
+
+        // If a standalone single tab already holds this file (and isn't the current tab), merge or copy cleanly
+        guard let newPane = loadPaneDocument(for: url) else { return }
+
+        let idx = activeTabIndex
+        let resolvedSlot: SplitPaneSlot
+        if let explicit = targetSlot {
+            resolvedSlot = explicit
+        } else if tabs[idx].isSplitPickerPresented {
+            resolvedSlot = tabs[idx].pickerTargetSlot
+        } else if !tabs[idx].isPairedSplit {
+            resolvedSlot = .secondary
+        } else {
+            resolvedSlot = tabs[idx].effectiveFocusedSlot
+        }
+
+        if resolvedSlot == .primary {
+            let old = tabs[idx].primary
+            if old.fileURL?.standardizedFileURL != url {
+                if !confirmDiscardPaneIfNeeded(old, inTabID: tabs[idx].id) { return }
+                pdfDocuments.removeValue(forKey: old.id)
+            }
+            tabs[idx].primary = newPane
+        } else {
+            if let oldSec = tabs[idx].secondary, oldSec.fileURL?.standardizedFileURL != url {
+                if !confirmDiscardPaneIfNeeded(oldSec, inTabID: tabs[idx].id) { return }
+                pdfDocuments.removeValue(forKey: oldSec.id)
+            }
+            tabs[idx].secondary = newPane
+        }
+
+        tabs[idx].isSplitPickerPresented = false
+        tabs[idx].focusedSlot = resolvedSlot
+        activeOutlineHeadingID = nil
+        if isFindBarVisible {
+            recomputeFindMatches(resetIndex: true)
+        }
+        ensureRootFolderCovers(url)
+        schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
+        showToast("分屏对照：\(tabs[idx].displayName)")
+    }
+
+    func unsplitTab(_ id: UUID? = nil) {
+        let targetID = id ?? activeTabID
+        guard let idx = tabs.firstIndex(where: { $0.id == targetID }) else { return }
+        if tabs[idx].secondary == nil {
+            tabs[idx].isSplitPickerPresented = false
+            return
+        }
+        guard let sec = tabs[idx].secondary else { return }
+        let wasSecondaryFocused = (tabs[idx].effectiveFocusedSlot == .secondary)
+        tabs[idx].secondary = nil
+        tabs[idx].isSplitPickerPresented = false
+        tabs[idx].focusedSlot = .primary
+        tabs[idx].isLinkedScrollEnabled = false
+
+        let detachedTab = DocumentTab(primary: sec)
+        tabs.insert(detachedTab, at: idx + 1)
+        if targetID == activeTabID && wasSecondaryFocused {
+            selectTab(detachedTab.id)
+        }
+        showToast("已拆分为两个独立标签页")
+    }
+
+    func closeSplitPane(slot: SplitPaneSlot, in id: UUID? = nil) {
+        let targetID = id ?? activeTabID
+        guard let idx = tabs.firstIndex(where: { $0.id == targetID }) else { return }
+        if tabs[idx].secondary == nil {
+            tabs[idx].isSplitPickerPresented = false
+            return
+        }
+        let targetPane = (slot == .primary) ? tabs[idx].primary : tabs[idx].secondary!
+        if !confirmDiscardPaneIfNeeded(targetPane, inTabID: targetID) { return }
+        pdfDocuments.removeValue(forKey: targetPane.id)
+
+        if slot == .primary, let sec = tabs[idx].secondary {
+            tabs[idx].primary = sec
+        }
+        tabs[idx].secondary = nil
+        tabs[idx].isSplitPickerPresented = false
+        tabs[idx].focusedSlot = .primary
+        tabs[idx].isLinkedScrollEnabled = false
+        activeOutlineHeadingID = nil
+        if isFindBarVisible {
+            recomputeFindMatches(resetIndex: true)
+        }
+        showToast("已关闭分屏窗格")
     }
 
     func selectNextTab() {
@@ -508,16 +983,15 @@ final class AppState: ObservableObject {
         let target = tabs[idx]
         if !confirmDiscardIfNeeded(for: target) { return }
 
-        pdfDocuments.removeValue(forKey: target.id)
+        pdfDocuments.removeValue(forKey: target.primary.id)
+        if let secID = target.secondary?.id {
+            pdfDocuments.removeValue(forKey: secID)
+        }
 
         if tabs.count == 1 {
-            let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
+            let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "", viewMode: .split)
             tabs = [empty]
             selectTab(empty.id)
-            if viewMode == .previewOnly {
-                viewMode = .split
-                autoSwitchedForBlankDraft = true
-            }
             return
         }
 
@@ -530,6 +1004,11 @@ final class AppState: ObservableObject {
     }
 
     func closeActiveTab() {
+        if activeTab.isSplit {
+            let slotToClose = activeTab.isPairedSplit ? activeTab.effectiveFocusedSlot : .secondary
+            closeSplitPane(slot: slotToClose, in: activeTabID)
+            return
+        }
         closeTab(activeTabID)
     }
 
@@ -573,16 +1052,17 @@ final class AppState: ObservableObject {
             }
             idsToRemove.insert(tab.id)
         }
-        for id in idsToRemove { pdfDocuments.removeValue(forKey: id) }
+        for tab in targets where idsToRemove.contains(tab.id) {
+            pdfDocuments.removeValue(forKey: tab.primary.id)
+            if let secID = tab.secondary?.id {
+                pdfDocuments.removeValue(forKey: secID)
+            }
+        }
         tabs.removeAll { idsToRemove.contains($0.id) }
         if tabs.isEmpty {
-            let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
+            let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "", viewMode: .split)
             tabs = [empty]
             selectTab(empty.id)
-            if viewMode == .previewOnly {
-                viewMode = .split
-                autoSwitchedForBlankDraft = true
-            }
             showToast("已关闭全部标签页")
             return
         }
@@ -636,14 +1116,14 @@ final class AppState: ObservableObject {
     // MARK: - Outline (TOC), Quick Open & Sidebar File Management
 
     var outlineHeadings: [HeadingItem] {
-        let tab = activeTab
-        guard tab.fileKind.isMarkdown, !tab.text.isEmpty else { return [] }
-        let key = MetricsCacheKey(tabID: tab.id, textVersion: tab.textVersion, fileKind: tab.fileKind)
+        let pane = activeTab.focusedPane
+        guard pane.fileKind.isMarkdown, !pane.text.isEmpty else { return [] }
+        let key = MetricsCacheKey(tabID: pane.id, textVersion: pane.textVersion, fileKind: pane.fileKind)
         if cachedOutlineKey == key {
             return cachedOutline
         }
         var items: [HeadingItem] = []
-        let nsText = tab.text as NSString
+        let nsText = pane.text as NSString
         var idx = 0
         var lineNum = 1
         var inFence = false
@@ -775,12 +1255,10 @@ final class AppState: ObservableObject {
         do {
             try FileManager.default.moveItem(at: url, to: destURL)
             for i in tabs.indices {
-                if tabs[i].fileURL == url {
-                    tabs[i].fileURL = destURL
-                    tabs[i].fileKind = FileKind.detect(for: destURL)
-                } else if let tabURL = tabs[i].fileURL, tabURL.path.hasPrefix(url.path + "/") {
-                    let suffix = String(tabURL.path.dropFirst(url.path.count))
-                    tabs[i].fileURL = URL(fileURLWithPath: destURL.path + suffix)
+                remapPaneURLAfterMove(&tabs[i].primary, from: url, to: destURL)
+                if var sec = tabs[i].secondary {
+                    remapPaneURLAfterMove(&sec, from: url, to: destURL)
+                    tabs[i].secondary = sec
                 }
             }
             refreshSidebar()
@@ -833,15 +1311,31 @@ final class AppState: ObservableObject {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             let stdPath = url.standardizedFileURL.path
             let folderPrefix = stdPath.hasSuffix("/") ? stdPath : stdPath + "/"
-            let affectedIDs = tabs.compactMap { tab -> UUID? in
-                guard let tabURL = tab.fileURL?.standardizedFileURL else { return nil }
-                return (tabURL.path == stdPath || tabURL.path.hasPrefix(folderPrefix)) ? tab.id : nil
+            let matchesTrashed = { (u: URL?) -> Bool in
+                guard let p = u?.standardizedFileURL.path else { return false }
+                return p == stdPath || p.hasPrefix(folderPrefix)
             }
-            for id in affectedIDs {
-                if let idx = tabs.firstIndex(where: { $0.id == id }) {
-                    tabs[idx].isDirty = false
-                    closeTab(id)
+            var wholeTabsToClose: [UUID] = []
+            for i in tabs.indices {
+                let priHit = matchesTrashed(tabs[i].primary.fileURL)
+                let secHit = matchesTrashed(tabs[i].secondary?.fileURL)
+                if priHit && (tabs[i].secondary == nil || secHit) {
+                    tabs[i].primary.isDirty = false
+                    tabs[i].secondary?.isDirty = false
+                    wholeTabsToClose.append(tabs[i].id)
+                } else if secHit {
+                    if let secID = tabs[i].secondary?.id { pdfDocuments.removeValue(forKey: secID) }
+                    tabs[i].secondary = nil
+                    tabs[i].focusedSlot = .primary
+                } else if priHit, let sec = tabs[i].secondary {
+                    pdfDocuments.removeValue(forKey: tabs[i].primary.id)
+                    tabs[i].primary = sec
+                    tabs[i].secondary = nil
+                    tabs[i].focusedSlot = .primary
                 }
+            }
+            for id in wholeTabsToClose {
+                closeTab(id)
             }
             refreshSidebar()
             showToast("已移到废纸篓：\(url.lastPathComponent)")
@@ -988,13 +1482,20 @@ final class AppState: ObservableObject {
     }
 
     func markPDFDirty(tabID: UUID) {
-        if let idx = tabs.firstIndex(where: { $0.id == tabID }), !tabs[idx].isDirty {
-            tabs[idx].isDirty = true
+        for idx in tabs.indices {
+            if tabs[idx].primary.id == tabID {
+                tabs[idx].primary.isDirty = true
+                return
+            }
+            if tabs[idx].secondary?.id == tabID {
+                tabs[idx].secondary?.isDirty = true
+                return
+            }
         }
     }
 
     func confirmCloseAllDirtyTabs() -> Bool {
-        let dirtyTabs = tabs.filter { $0.isDirty && !$0.fileKind.isImage }
+        let dirtyTabs = tabs.filter { $0.anyPaneDirty }
         for tab in dirtyTabs {
             if !confirmDiscardIfNeeded(for: tab) {
                 return false
@@ -1006,7 +1507,7 @@ final class AppState: ObservableObject {
     private func shouldReuseCurrentPlaceholderTab() -> Bool {
         guard tabs.count == 1 else { return false }
         let only = tabs[0]
-        return only.fileURL == nil && !only.isDirty && (only.text.isEmpty || only.text == AppState.welcomeMarkdown)
+        return !only.isSplit && only.primary.fileURL == nil && !only.primary.isDirty && (only.primary.text.isEmpty || only.primary.text == AppState.welcomeMarkdown)
     }
 
     // MARK: - Preview Width
@@ -1116,12 +1617,12 @@ final class AppState: ObservableObject {
     // MARK: - Counts & Editing
 
     private var documentCounts: (words: Int, lines: Int, chars: Int) {
-        let tab = activeTab
-        let key = MetricsCacheKey(tabID: tab.id, textVersion: tab.textVersion, fileKind: tab.fileKind)
+        let pane = activeTab.focusedPane
+        let key = MetricsCacheKey(tabID: pane.id, textVersion: pane.textVersion, fileKind: pane.fileKind)
         if cachedCountsKey == key {
             return cachedCounts
         }
-        let current = tab.text
+        let current = pane.text
         if current.isEmpty {
             let empty = (0, 0, 0)
             cachedCountsKey = key
@@ -1158,14 +1659,51 @@ final class AppState: ObservableObject {
     var lineCount: Int { documentCounts.lines }
     var characterCount: Int { documentCounts.chars }
 
-    func updateText(_ newValue: String) {
+    func updateText(_ newValue: String, in slot: SplitPaneSlot? = nil) {
         let idx = activeTabIndex
-        guard newValue != tabs[idx].text else { return }
-        tabs[idx].text = newValue
-        tabs[idx].isDirty = true
-        if isFindBarVisible {
+        let targetSlot = slot ?? tabs[idx].effectiveFocusedSlot
+        let currentPane = (targetSlot == .secondary) ? (tabs[idx].secondary ?? tabs[idx].primary) : tabs[idx].primary
+        guard newValue != currentPane.text else { return }
+        if targetSlot == .secondary && tabs[idx].secondary != nil {
+            tabs[idx].secondary?.text = newValue
+            tabs[idx].secondary?.isDirty = true
+        } else {
+            tabs[idx].primary.text = newValue
+            tabs[idx].primary.isDirty = true
+        }
+        syncMirroredPanesText(for: currentPane.fileURL, excludingPaneID: currentPane.id, text: newValue, isDirty: true)
+        if isFindBarVisible && targetSlot == tabs[idx].effectiveFocusedSlot {
             recomputeFindMatches(resetIndex: false)
         }
+    }
+
+    private func syncMirroredPanesText(for url: URL?, excludingPaneID: UUID, text: String, isDirty: Bool, modDate: Date? = nil) {
+        guard let stdURL = url?.standardizedFileURL else { return }
+        for i in tabs.indices {
+            if tabs[i].primary.id != excludingPaneID && tabs[i].primary.fileURL?.standardizedFileURL == stdURL {
+                if tabs[i].primary.text != text { tabs[i].primary.text = text }
+                tabs[i].primary.isDirty = isDirty
+                if let modDate = modDate { tabs[i].primary.lastKnownModDate = modDate }
+            }
+            if let sec = tabs[i].secondary, sec.id != excludingPaneID && sec.fileURL?.standardizedFileURL == stdURL {
+                if tabs[i].secondary?.text != text { tabs[i].secondary?.text = text }
+                tabs[i].secondary?.isDirty = isDirty
+                if let modDate = modDate { tabs[i].secondary?.lastKnownModDate = modDate }
+            }
+        }
+    }
+
+    private func hasOtherOpenCopy(of url: URL?, excludingPaneID: UUID) -> Bool {
+        guard let stdURL = url?.standardizedFileURL else { return false }
+        for tab in tabs {
+            if tab.primary.id != excludingPaneID && tab.primary.fileURL?.standardizedFileURL == stdURL {
+                return true
+            }
+            if let sec = tab.secondary, sec.id != excludingPaneID && sec.fileURL?.standardizedFileURL == stdURL {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - IDE Find & Replace
@@ -1290,6 +1828,7 @@ final class AppState: ObservableObject {
         let idx = activeTabIndex
         tabs[idx].text = updated
         tabs[idx].isDirty = true
+        syncMirroredPanesText(for: tabs[idx].focusedPane.fileURL, excludingPaneID: tabs[idx].focusedPane.id, text: updated, isDirty: true)
         recomputeFindMatches(resetIndex: false)
         if !findMatchRanges.isEmpty {
             findJumpRequestID = UUID()
@@ -1316,6 +1855,7 @@ final class AppState: ObservableObject {
         let idx = activeTabIndex
         tabs[idx].text = updated
         tabs[idx].isDirty = true
+        syncMirroredPanesText(for: tabs[idx].focusedPane.fileURL, excludingPaneID: tabs[idx].focusedPane.id, text: updated, isDirty: true)
         recomputeFindMatches(resetIndex: true)
         showToast("已批量替换 \(count) 处")
     }
@@ -1353,6 +1893,7 @@ final class AppState: ObservableObject {
             let idx = activeTabIndex
             tabs[idx].text = result.formatted
             tabs[idx].isDirty = true
+            syncMirroredPanesText(for: tabs[idx].focusedPane.fileURL, excludingPaneID: tabs[idx].focusedPane.id, text: result.formatted, isDirty: true)
             showToast("已格式化 \(result.label)")
         } else {
             showToast("格式已整齐")
@@ -1370,10 +1911,14 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func confirmDiscardIfNeeded(for tab: DocumentTab) -> Bool {
-        guard tab.isDirty && !tab.fileKind.isImage else { return true }
+    private func confirmDiscardPaneIfNeeded(_ pane: PaneDocument, inTabID tabID: UUID, slot: SplitPaneSlot? = nil) -> Bool {
+        guard pane.isDirty && !pane.fileKind.isImage else { return true }
+        // If another open pane/tab mirrors the exact same fileURL, closing this viewport does not lose edits
+        if pane.fileURL != nil && hasOtherOpenCopy(of: pane.fileURL, excludingPaneID: pane.id) {
+            return true
+        }
         let alert = NSAlert()
-        alert.messageText = "「\(tab.displayName)」有未保存的更改"
+        alert.messageText = "「\(pane.displayName)」有未保存的更改"
         alert.informativeText = "关闭前是否先保存更改？"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "保存")
@@ -1382,7 +1927,10 @@ final class AppState: ObservableObject {
         let response = alert.runModal()
         switch response {
         case .alertFirstButtonReturn:
-            activeTabID = tab.id
+            activeTabID = tabID
+            if let slot = slot, let idx = tabs.firstIndex(where: { $0.id == tabID }) {
+                tabs[idx].focusedSlot = slot
+            }
             return saveDocument()
         case .alertSecondButtonReturn:
             return true
@@ -1391,16 +1939,44 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func confirmDiscardIfNeeded(for tab: DocumentTab) -> Bool {
+        if !confirmDiscardPaneIfNeeded(tab.primary, inTabID: tab.id, slot: .primary) {
+            return false
+        }
+        if let sec = tab.secondary {
+            let sameMirroredFile = (tab.primary.fileURL != nil && tab.primary.fileURL?.standardizedFileURL == sec.fileURL?.standardizedFileURL)
+            if !sameMirroredFile && sec.isDirty && !sec.fileKind.isImage {
+                let alert = NSAlert()
+                alert.messageText = "「\(sec.displayName)」有未保存的更改"
+                alert.informativeText = "关闭前是否先保存更改？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "保存")
+                alert.addButton(withTitle: "不保存")
+                alert.addButton(withTitle: "取消")
+                let response = alert.runModal()
+                switch response {
+                case .alertFirstButtonReturn:
+                    activeTabID = tab.id
+                    if let idx = tabs.firstIndex(where: { $0.id == tab.id }) {
+                        tabs[idx].focusedSlot = .secondary
+                    }
+                    return saveDocument()
+                case .alertSecondButtonReturn:
+                    return true
+                default:
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     // MARK: - File Operations
 
     func newDocument() {
-        let newTab = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
+        let newTab = DocumentTab(fileURL: nil, fileKind: .markdown, text: "", viewMode: .split)
         tabs.append(newTab)
         selectTab(newTab.id)
-        if viewMode == .previewOnly {
-            viewMode = .split
-            autoSwitchedForBlankDraft = true
-        }
         showToast("已新建空标签页")
     }
 
@@ -1421,6 +1997,7 @@ final class AppState: ObservableObject {
                     fileKind: FileKind.detect(for: url),
                     text: "",
                     isDirty: false,
+                    viewMode: .split,
                     lastKnownModDate: Self.modificationDate(for: url)
                 )
                 if shouldReuseCurrentPlaceholderTab() {
@@ -1429,10 +2006,6 @@ final class AppState: ObservableObject {
                     tabs.append(newTab)
                 }
                 selectTab(newTab.id)
-                if newTab.fileKind.supportsSplitPreview && viewMode == .previewOnly {
-                    viewMode = .split
-                    autoSwitchedForBlankDraft = true
-                }
                 let parent = url.deletingLastPathComponent()
                 if rootFolderURL == nil {
                     rootFolderURL = parent
@@ -1514,12 +2087,16 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openRelativeLink(_ rawHref: String) {
+    func openRelativeLink(_ rawHref: String, inSplit: Bool = false) {
         let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if trimmed.hasPrefix("#") {
             let anchor = String(trimmed.dropFirst()).removingPercentEncoding ?? String(trimmed.dropFirst())
-            jumpToAnchor(anchor)
+            if inSplit, let curURL = currentFileURL {
+                openInSplit(url: curURL, headingAnchor: anchor)
+            } else {
+                jumpToAnchor(anchor)
+            }
             return
         }
         guard let baseDir = currentFileURL?.deletingLastPathComponent() ?? rootFolderURL else { return }
@@ -1541,6 +2118,12 @@ final class AppState: ObservableObject {
         if FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) {
             if isDir.boolValue {
                 openFolder(url: resolved)
+            } else if inSplit {
+                openInSplit(
+                    url: resolved,
+                    targetLine: targetLine,
+                    headingAnchor: targetLine == nil ? anchorPart : nil
+                )
             } else {
                 openFile(
                     url: resolved,
@@ -1553,64 +2136,63 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openFile(
-        url rawURL: URL,
-        targetLine: Int? = nil,
-        headingAnchor: String? = nil,
-        highlightTerm: String? = nil
-    ) {
-        let url = rawURL.standardizedFileURL
-        if autoSwitchedForBlankDraft {
-            viewMode = .previewOnly
-            autoSwitchedForBlankDraft = false
-        }
-        if let existing = tabs.first(where: { $0.fileURL?.standardizedFileURL == url }) {
-            selectTab(existing.id)
-            schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
-            return
+    private func loadPaneDocument(for url: URL) -> PaneDocument? {
+        let std = url.standardizedFileURL
+        // Reuse latest in-memory text/dirty state if any existing pane already holds this file
+        for tab in tabs {
+            if tab.primary.fileURL?.standardizedFileURL == std && !tab.primary.fileKind.isBinaryMedia {
+                return PaneDocument(
+                    fileURL: std,
+                    fileKind: tab.primary.fileKind,
+                    text: tab.primary.text,
+                    isDirty: tab.primary.isDirty,
+                    viewMode: .previewOnly,
+                    lastKnownModDate: tab.primary.lastKnownModDate
+                )
+            }
+            if let sec = tab.secondary, sec.fileURL?.standardizedFileURL == std && !sec.fileKind.isBinaryMedia {
+                return PaneDocument(
+                    fileURL: std,
+                    fileKind: sec.fileKind,
+                    text: sec.text,
+                    isDirty: sec.isDirty,
+                    viewMode: .previewOnly,
+                    lastKnownModDate: sec.lastKnownModDate
+                )
+            }
         }
 
-        let kind = FileKind.detect(for: url)
-        let newTab: DocumentTab
-
-        let modDate = Self.modificationDate(for: url)
+        let kind = FileKind.detect(for: std)
+        let modDate = Self.modificationDate(for: std)
         if kind.isBinaryMedia {
-            newTab = DocumentTab(
-                fileURL: url,
+            return PaneDocument(
+                fileURL: std,
                 fileKind: kind,
                 text: "",
                 isDirty: false,
+                viewMode: .previewOnly,
                 imageZoom: 1.0,
                 imageFitToWindow: true,
                 lastKnownModDate: modDate
             )
-        } else {
-            do {
-                let content = try Self.readTextFile(at: url)
-                newTab = DocumentTab(
-                    fileURL: url,
-                    fileKind: kind,
-                    text: content,
-                    isDirty: false,
-                    lastKnownModDate: modDate
-                )
-            } catch {
-                showToast("无法读取文件：\(error.localizedDescription)")
-                return
-            }
         }
+        do {
+            let content = try Self.readTextFile(at: std)
+            return PaneDocument(
+                fileURL: std,
+                fileKind: kind,
+                text: content,
+                isDirty: false,
+                viewMode: .previewOnly,
+                lastKnownModDate: modDate
+            )
+        } catch {
+            showToast("无法读取文件：\(error.localizedDescription)")
+            return nil
+        }
+    }
 
-        if shouldReuseCurrentPlaceholderTab() {
-            tabs[0] = newTab
-        } else {
-            tabs.append(newTab)
-        }
-        selectTab(newTab.id)
-        if newTab.fileKind.supportsSplitPreview && viewMode == .editorOnly {
-            viewMode = .previewOnly
-        }
-        schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
-
+    private func ensureRootFolderCovers(_ url: URL) {
         let parent = url.deletingLastPathComponent().standardizedFileURL
         let isInsideRoot: Bool = {
             guard let rootPath = rootFolderURL?.standardizedFileURL.path else { return false }
@@ -1620,6 +2202,75 @@ final class AppState: ObservableObject {
         if !isInsideRoot {
             rootFolderURL = parent
         }
+    }
+
+    private func remapPaneURLAfterMove(_ pane: inout PaneDocument, from oldURL: URL, to destURL: URL) {
+        if pane.fileURL == oldURL {
+            pane.fileURL = destURL
+            pane.fileKind = FileKind.detect(for: destURL)
+        } else if let paneURL = pane.fileURL, paneURL.path.hasPrefix(oldURL.path + "/") {
+            let suffix = String(paneURL.path.dropFirst(oldURL.path.count))
+            pane.fileURL = URL(fileURLWithPath: destURL.path + suffix)
+        }
+    }
+
+    func openFile(
+        url rawURL: URL,
+        targetLine: Int? = nil,
+        headingAnchor: String? = nil,
+        highlightTerm: String? = nil
+    ) {
+        let url = rawURL.standardizedFileURL
+
+        // If the active tab currently has an open Split Document Picker waiting for a choice,
+        // selecting a file from the sidebar directly fills that target pane!
+        if activeTab.isSplitPickerPresented {
+            openInSplit(
+                url: url,
+                targetSlot: activeTab.pickerTargetSlot,
+                targetLine: targetLine,
+                headingAnchor: headingAnchor,
+                highlightTerm: highlightTerm
+            )
+            return
+        }
+
+        // Prefer selecting an existing standalone single tab first
+        if let singleMatch = tabs.first(where: { !$0.isPairedSplit && $0.primary.fileURL?.standardizedFileURL == url }) {
+            selectTab(singleMatch.id)
+            schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
+            return
+        }
+
+        // If the file is already visible in one of the panes of a coupled split tab, jump to that coupled tab & focus its pane
+        for tab in tabs where tab.isPairedSplit {
+            if tab.primary.fileURL?.standardizedFileURL == url {
+                selectTab(tab.id)
+                focusSplitPane(.primary)
+                schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
+                return
+            }
+            if tab.secondary?.fileURL?.standardizedFileURL == url {
+                selectTab(tab.id)
+                focusSplitPane(.secondary)
+                schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
+                return
+            }
+        }
+
+        guard let pane = loadPaneDocument(for: url) else { return }
+        let newTab = DocumentTab(primary: pane)
+
+        if shouldReuseCurrentPlaceholderTab() {
+            tabs[0] = newTab
+        } else {
+            tabs.append(newTab)
+        }
+        selectTab(newTab.id)
+        schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
+        ensureRootFolderCovers(url)
+
+        let kind = pane.fileKind
         if kind.isPDF {
             showToast("预览 PDF \(url.lastPathComponent)")
         } else if kind.isImage {
@@ -1655,9 +2306,10 @@ final class AppState: ObservableObject {
     @discardableResult
     func saveDocument() -> Bool {
         let idx = activeTabIndex
+        let focusedID = tabs[idx].focusedPane.id
         if tabs[idx].fileKind.isPDF {
             guard let url = tabs[idx].fileURL else { return saveDocumentAs() }
-            guard let doc = pdfDocuments[tabs[idx].id] else { return true }
+            guard let doc = pdfDocuments[focusedID] else { return true }
             if doc.write(to: url) {
                 tabs[idx].isDirty = false
                 tabs[idx].lastKnownModDate = Self.modificationDate(for: url)
@@ -1671,10 +2323,13 @@ final class AppState: ObservableObject {
         guard !tabs[idx].fileKind.isImage else { return true }
         if let url = tabs[idx].fileURL {
             do {
-                try tabs[idx].text.write(to: url, atomically: true, encoding: .utf8)
+                let contentToSave = tabs[idx].text
+                try contentToSave.write(to: url, atomically: true, encoding: .utf8)
+                let newMod = Self.modificationDate(for: url)
                 tabs[idx].isDirty = false
                 tabs[idx].fileKind = FileKind.detect(for: url)
-                tabs[idx].lastKnownModDate = Self.modificationDate(for: url)
+                tabs[idx].lastKnownModDate = newMod
+                syncMirroredPanesText(for: url, excludingPaneID: focusedID, text: contentToSave, isDirty: false, modDate: newMod)
                 showToast("已保存 \(url.lastPathComponent)")
                 return true
             } catch {
@@ -1689,6 +2344,7 @@ final class AppState: ObservableObject {
     @discardableResult
     func saveDocumentAs() -> Bool {
         let idx = activeTabIndex
+        let focusedID = tabs[idx].focusedPane.id
         guard !tabs[idx].fileKind.isImage else { return true }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = tabs[idx].fileURL?.lastPathComponent ?? (tabs[idx].fileKind.isPDF ? "Untitled.pdf" : "Untitled.md")
@@ -1701,7 +2357,7 @@ final class AppState: ObservableObject {
         }
         if panel.runModal() == .OK, let url = panel.url {
             if tabs[idx].fileKind.isPDF {
-                guard let doc = pdfDocuments[tabs[idx].id] else { return false }
+                guard let doc = pdfDocuments[focusedID] else { return false }
                 if doc.write(to: url) {
                     tabs[idx].fileURL = url
                     tabs[idx].isDirty = false
@@ -1763,24 +2419,36 @@ final class AppState: ObservableObject {
         reloadUnmodifiedOpenTabs()
     }
 
+    private func reloadSinglePaneIfUnmodified(_ pane: inout PaneDocument) -> Bool {
+        guard let url = pane.fileURL, !pane.isDirty else { return false }
+        guard let diskModDate = Self.modificationDate(for: url) else { return false }
+        if pane.lastKnownModDate == diskModDate { return false }
+
+        pane.lastKnownModDate = diskModDate
+        if pane.fileKind.isBinaryMedia {
+            if pane.fileKind.isPDF {
+                pdfDocuments.removeValue(forKey: pane.id)
+            }
+            pane.reloadVersion += 1
+            return true
+        } else if let updated = try? Self.readTextFile(at: url), updated != pane.text {
+            pane.externalReloadVersion &+= 1
+            pane.text = updated
+            return true
+        }
+        return false
+    }
+
     private func reloadUnmodifiedOpenTabs() {
         for idx in tabs.indices {
-            guard let url = tabs[idx].fileURL, !tabs[idx].isDirty else { continue }
-            guard let diskModDate = Self.modificationDate(for: url) else { continue }
-            if tabs[idx].lastKnownModDate == diskModDate { continue }
-
-            tabs[idx].lastKnownModDate = diskModDate
-            if tabs[idx].fileKind.isBinaryMedia {
-                if tabs[idx].fileKind.isPDF {
-                    pdfDocuments.removeValue(forKey: tabs[idx].id)
-                }
-                tabs[idx].reloadVersion += 1
-            } else if let updated = try? Self.readTextFile(at: url), updated != tabs[idx].text {
-                tabs[idx].externalReloadVersion &+= 1
-                tabs[idx].text = updated
-                if tabs[idx].id == activeTabID && isFindBarVisible {
-                    recomputeFindMatches(resetIndex: false)
-                }
+            let priChanged = reloadSinglePaneIfUnmodified(&tabs[idx].primary)
+            var secChanged = false
+            if var sec = tabs[idx].secondary {
+                secChanged = reloadSinglePaneIfUnmodified(&sec)
+                tabs[idx].secondary = sec
+            }
+            if tabs[idx].id == activeTabID && isFindBarVisible && (priChanged || secChanged) {
+                recomputeFindMatches(resetIndex: false)
             }
         }
     }
