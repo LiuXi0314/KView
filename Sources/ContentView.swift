@@ -13,6 +13,66 @@ private struct WindowDragHandle: NSViewRepresentable {
     }
 }
 
+private final class SidebarResizeState: ObservableObject {
+    @Published var isHovered: Bool = false
+    @Published var isDragging: Bool = false
+    var dragStartWidth: Double? = nil
+}
+
+private struct SidebarResizeDivider: View {
+    @Binding var width: Double
+    let minWidth: Double
+    let maxWidth: Double
+    let hairlineColor: Color
+    let accentColor: Color
+    let onReset: () -> Void
+
+    @StateObject private var resizeState = SidebarResizeState()
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill((resizeState.isHovered || resizeState.isDragging) ? accentColor.opacity(0.65) : hairlineColor)
+                .frame(width: (resizeState.isHovered || resizeState.isDragging) ? 2 : 1)
+        }
+        .frame(width: 7)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .padding(.horizontal, -3)
+        .zIndex(5)
+        .onHover { hovering in
+            resizeState.isHovered = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .onTapGesture(count: 2) {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                onReset()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    if resizeState.dragStartWidth == nil {
+                        resizeState.dragStartWidth = width
+                        resizeState.isDragging = true
+                    }
+                    let base = resizeState.dragStartWidth ?? width
+                    let proposed = base + Double(value.translation.width)
+                    width = min(max(proposed, minWidth), maxWidth)
+                }
+                .onEnded { _ in
+                    resizeState.dragStartWidth = nil
+                    resizeState.isDragging = false
+                }
+        )
+        .help("拖拽调整侧边栏宽度，双击恢复默认宽度 (240px)")
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var state: AppState
 
@@ -27,14 +87,32 @@ struct ContentView: View {
                     .fill(p.hairline)
                     .frame(height: 1)
 
-                HSplitView {
-                    if state.isSidebarVisible {
-                        SidebarView(state: state)
-                            .frame(minWidth: 180, idealWidth: 280, maxWidth: 640)
-                    }
+                GeometryReader { geo in
+                    let maxAllowed = max(
+                        AppState.minSidebarWidth,
+                        min(AppState.maxSidebarWidth, Double(geo.size.width) - 420)
+                    )
+                    let clampedSidebarWidth = min(max(state.sidebarWidth, AppState.minSidebarWidth), maxAllowed)
 
-                    workspaceArea
-                        .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    HStack(spacing: 0) {
+                        if state.isSidebarVisible {
+                            SidebarView(state: state, store: state.sidebarStore)
+                                .frame(width: clampedSidebarWidth)
+                                .frame(maxHeight: .infinity)
+
+                            SidebarResizeDivider(
+                                width: $state.sidebarWidth,
+                                minWidth: AppState.minSidebarWidth,
+                                maxWidth: maxAllowed,
+                                hairlineColor: p.hairline,
+                                accentColor: p.accent,
+                                onReset: { state.resetSidebarWidth() }
+                            )
+                        }
+
+                        workspaceArea
+                            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
 
                 Rectangle()
@@ -102,21 +180,29 @@ struct ContentView: View {
                     .frame(width: 1, height: 16)
                     .padding(.horizontal, 2)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(state.tabs) { tab in
-                            tabItemView(tab)
-                        }
+                ScrollViewReader { tabProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(state.tabs) { tab in
+                                tabItemView(tab)
+                                    .id(tab.id)
+                            }
 
-                        ToolbarIconButton(
-                            systemName: "plus",
-                            helpText: "新建空标签页 (⌘T)",
-                            palette: p
-                        ) {
-                            state.newDocument()
+                            ToolbarIconButton(
+                                systemName: "plus",
+                                helpText: "新建空标签页 (⌘T)",
+                                palette: p
+                            ) {
+                                state.newDocument()
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .onChange(of: state.activeTabID) { newID in
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            tabProxy.scrollTo(newID, anchor: .center)
                         }
                     }
-                    .padding(.vertical, 6)
                 }
 
                 Menu {
@@ -165,9 +251,16 @@ struct ContentView: View {
                     if state.currentFileKind.supportsSplitPreview {
                         HStack(spacing: 2) {
                             ForEach(ViewMode.allCases) { mode in
+                                let modeHelpText: String = {
+                                    if mode == .previewOnly {
+                                        if state.currentFileKind.isStructuredTree { return "节点树预览 (⌘3)" }
+                                        if state.currentFileKind.isCode { return "只读配对预览 (⌘3)" }
+                                    }
+                                    return mode.rawValue
+                                }()
                                 Button {
                                     withAnimation(.easeInOut(duration: 0.14)) {
-                                        state.viewMode = mode
+                                        state.setUserViewMode(mode)
                                     }
                                 } label: {
                                     Image(systemName: mode.symbolName)
@@ -181,8 +274,8 @@ struct ContentView: View {
                                         )
                                 }
                                 .buttonStyle(.plain)
-                                .help(state.currentFileKind.isStructuredTree && mode == .previewOnly ? "节点树" : mode.rawValue)
-                                .accessibilityLabel(Text(state.currentFileKind.isStructuredTree && mode == .previewOnly ? "节点树" : mode.rawValue))
+                                .help(modeHelpText)
+                                .accessibilityLabel(Text(modeHelpText))
                             }
                         }
                         .padding(2)
@@ -229,6 +322,24 @@ struct ContentView: View {
                         }
 
                         Menu {
+                            if state.currentFileKind.isMarkdown {
+                                Button("复制为富文本（公众号 / 飞书白底排版）") {
+                                    state.copyPreviewAsRichText(forceLightPublishTheme: true)
+                                }
+                                Button("复制为富文本（按当前主题配色）") {
+                                    state.copyPreviewAsRichText(forceLightPublishTheme: false)
+                                }
+                                Divider()
+                            }
+                            if !state.currentFileKind.isBinaryMedia {
+                                Button("复制 AI 路径行号 (⇧⌘C)") {
+                                    state.copyAICitation(includeSnippet: false)
+                                }
+                                Button("复制 AI 引用（含选中原文）") {
+                                    state.copyAICitation(includeSnippet: true)
+                                }
+                                Divider()
+                            }
                             Button("导出为 PDF… (⇧⌘E)") { state.exportPreviewAsPDF() }
                             Button("导出为独立 HTML…") { state.exportPreviewAsHTML() }
                         } label: {
@@ -241,8 +352,8 @@ struct ContentView: View {
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
                         .frame(width: 28)
-                        .help("导出文档 (PDF / HTML)")
-                        .accessibilityLabel(Text("导出文档"))
+                        .help("分享、复制富文本与导出 (PDF / HTML)")
+                        .accessibilityLabel(Text("分享、复制富文本与导出"))
 
                         Rectangle()
                             .fill(p.hairline)
@@ -253,31 +364,50 @@ struct ContentView: View {
                     if !state.currentFileKind.isBinaryMedia {
                         ToolbarIconButton(
                             systemName: "magnifyingglass",
-                            helpText: "查找与替换 (⌘F / ⌥⌘F)",
+                            helpText: "当前文档查找 (⌘F) · 全目录正文检索 (⇧⌘F)",
                             isActive: state.isFindBarVisible,
                             palette: p
                         ) {
                             state.openFindBar(showReplace: false)
                         }
 
-                        ToolbarIconButton(
-                            systemName: "wand.and.stars",
-                            helpText: "格式化代码 / 文档 (⇧⌥F)",
-                            palette: p
-                        ) {
-                            state.formatCurrentCode()
+                        if state.viewMode != .previewOnly {
+                            ToolbarIconButton(
+                                systemName: "wand.and.stars",
+                                helpText: "格式化代码 / 文档 (⇧⌥F)",
+                                palette: p
+                            ) {
+                                state.formatCurrentCode()
+                            }
                         }
                     }
 
-                    ToolbarIconButton(
-                        systemName: state.theme.toggleIcon,
-                        helpText: state.theme.toggleHelp,
-                        palette: p
-                    ) {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            state.toggleTheme()
+                    Menu {
+                        ForEach(AppTheme.allCases) { item in
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    state.setTheme(item)
+                                }
+                            } label: {
+                                if state.theme == item {
+                                    Label(item.label, systemImage: "checkmark")
+                                } else {
+                                    Label(item.label, systemImage: item.iconName)
+                                }
+                            }
                         }
+                    } label: {
+                        Image(systemName: state.theme.iconName)
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 28)
+                    .help(state.theme.toggleHelp)
+                    .accessibilityLabel(Text(state.theme.toggleHelp))
 
                     if state.isDirty && !state.currentFileKind.isImage {
                         ToolbarIconButton(
@@ -387,8 +517,13 @@ struct ContentView: View {
                 FindReplaceBarView(state: state)
                     .padding(.top, 10)
                     .padding(.trailing, 14)
+                    .zIndex(12)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
+        }
+        .overlay(alignment: .trailing) {
+            FloatingOutlineView(state: state)
+                .padding(.vertical, 48)
         }
     }
 
@@ -398,8 +533,6 @@ struct ContentView: View {
             PDFPreviewView(tabID: state.activeTabID, url: url, state: state)
         } else if state.currentFileKind.isImage, let url = state.currentFileURL {
             ImagePreviewView(url: url, state: state)
-        } else if state.currentFileKind.isCode && !state.currentFileKind.isStructuredTree {
-            editorPane
         } else {
             switch state.viewMode {
             case .editorOnly:
@@ -423,6 +556,7 @@ struct ContentView: View {
                 get: { state.text },
                 set: { state.updateText($0) }
             ),
+            textVersion: state.activeTab.textVersion,
             tabID: state.activeTabID,
             fileKind: state.currentFileKind,
             theme: state.theme,
@@ -439,6 +573,9 @@ struct ContentView: View {
             },
             onScroll: { fraction in
                 state.scrollFraction = fraction
+            },
+            onVisibleCharOffset: { offset in
+                state.updateActiveHeadingFromEditor(charOffset: offset)
             },
             onFileDrop: { urls in
                 for url in urls {
@@ -618,6 +755,7 @@ struct ContentView: View {
         MarkdownPreviewView(
             tabID: state.activeTabID,
             markdown: state.text,
+            externalReloadVersion: state.activeTab.externalReloadVersion,
             fileKind: state.currentFileKind,
             theme: state.theme,
             documentBaseURL: state.currentFileURL?.deletingLastPathComponent(),
@@ -630,8 +768,14 @@ struct ContentView: View {
             findJumpRequestID: state.findJumpRequestID,
             outlineJumpHeadingIndex: state.outlineJumpHeadingIndex,
             outlineJumpRequestID: state.outlineJumpRequestID,
+            previewJumpLine: state.previewJumpLine,
+            previewJumpAnchor: state.previewJumpAnchor,
+            previewJumpHighlightTerm: state.previewJumpHighlightTerm,
+            previewJumpRequestID: state.previewJumpRequestID,
             exportPDFRequestID: state.exportPDFRequestID,
             exportHTMLRequestID: state.exportHTMLRequestID,
+            copyRichTextRequest: state.copyRichTextRequest,
+            copyAICitationRequest: state.copyAICitationRequest,
             documentTitle: state.displayFileName,
             onZoomStep: { delta in
                 state.stepPreviewZoom(by: delta)
@@ -642,26 +786,90 @@ struct ContentView: View {
             onConsumeExport: {
                 state.exportPDFRequestID = nil
                 state.exportHTMLRequestID = nil
+            },
+            onConsumeRichCopy: {
+                state.copyRichTextRequest = nil
+            },
+            onConsumeAICitation: {
+                state.copyAICitationRequest = nil
+            },
+            onActiveHeadingChange: { idx in
+                state.updateActiveHeadingFromPreview(index: idx)
+            },
+            onOpenRelativeLink: { href in
+                state.openRelativeLink(href)
+            },
+            onReceiveAICitationSelection: { startLine, endLine, snippet, includeSnippet in
+                let payload = state.formatAICitationPayload(
+                    startLine: startLine,
+                    endLine: endLine,
+                    snippet: snippet,
+                    includeSnippet: includeSnippet
+                )
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(payload, forType: .string)
+                let head = payload.components(separatedBy: .newlines).first ?? payload
+                state.showToast("已复制 AI 引用：\(head)")
+            },
+            onExternalDiffHint: { line, isAbove, changedCount in
+                if let line = line, changedCount > 0 {
+                    state.externalDiffHint = ExternalDiffHint(
+                        tabID: state.activeTabID,
+                        line: line,
+                        isAboveViewport: isAbove,
+                        changedCount: changedCount
+                    )
+                } else {
+                    state.externalDiffHint = nil
+                }
             }
         )
     }
 
     private var statusBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text(state.currentFileURL?.path ?? "未保存草稿")
                 .font(.system(size: 10.5))
                 .foregroundStyle(p.textMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(0)
+
+            if let diffHint = state.externalDiffHint, diffHint.tabID == state.activeTabID {
+                Button {
+                    state.jumpToExternalDiff()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(diffHint.isAboveViewport ? "↑" : "↓")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("跳到最新修改 (第\(diffHint.line)行)")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(p.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(p.accentSoftBg))
+                    .overlay(Capsule().strokeBorder(p.accent.opacity(0.35), lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+                .help("外部文件已更新 \(diffHint.changedCount) 处，点击平滑定位到修改位置")
+            }
 
             if let toast = state.statusMessage {
-                Text("· \(toast)")
-                    .font(.system(size: 10.5))
+                Text(toast)
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(p.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(p.accentSoftBg))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
                     .transition(.opacity)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Text(state.currentFileKind.displayLabel)
                 .foregroundStyle(p.accent.opacity(0.90))

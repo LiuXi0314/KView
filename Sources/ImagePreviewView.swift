@@ -2,52 +2,149 @@ import AppKit
 import SwiftUI
 import WebKit
 
-private final class CachedImageEntry {
-    let image: NSImage
-    let modDate: Date?
+private struct LoadedImageAsset {
+    let image: NSImage?
     let pixelSizeText: String
     let fileSizeText: String
-
-    init(image: NSImage, modDate: Date?, pixelSizeText: String, fileSizeText: String) {
-        self.image = image
-        self.modDate = modDate
-        self.pixelSizeText = pixelSizeText
-        self.fileSizeText = fileSizeText
-    }
+    let isSVG: Bool
 }
 
-private enum ImagePreviewCache {
-    private static var cache: [URL: CachedImageEntry] = [:]
+@MainActor
+private final class ImagePreviewLoader: ObservableObject {
+    @Published private(set) var asset: LoadedImageAsset?
+    @Published private(set) var isLoading: Bool = false
+    @Published var showCheckerboard: Bool = false
+    @Published var isViewportHovered: Bool = false
 
-    static func entry(for url: URL) -> CachedImageEntry? {
+    private var currentKey: String = ""
+    private var loadTask: Task<Void, Never>?
+    private var scrollMonitor: Any?
+    var onZoomStep: ((Double) -> Void)?
+
+    private static var memoryCache: [String: LoadedImageAsset] = [:]
+
+    deinit {
+        if let monitor = scrollMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    func startScrollMonitorIfNeeded() {
+        guard scrollMonitor == nil else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self = self,
+                  self.isViewportHovered,
+                  event.modifierFlags.contains(.command),
+                  abs(event.scrollingDeltaY) > 0.1 else {
+                return event
+            }
+            let step: Double = event.scrollingDeltaY > 0 ? 0.12 : -0.12
+            self.onZoomStep?(step)
+            return nil
+        }
+    }
+
+    func stopScrollMonitor() {
+        if let monitor = scrollMonitor {
+            NSEvent.removeMonitor(monitor)
+            scrollMonitor = nil
+        }
+    }
+
+    func load(url: URL, reloadVersion: Int) {
+        let key = "\(url.standardizedFileURL.path)#\(reloadVersion)"
+        if key == currentKey && asset != nil {
+            return
+        }
+        currentKey = key
+
+        if let cached = Self.memoryCache[key] {
+            self.asset = cached
+            self.isLoading = false
+            return
+        }
+
+        loadTask?.cancel()
+        isLoading = true
+
+        loadTask = Task { [weak self] in
+            let loaded = await Task.detached(priority: .userInitiated) {
+                Self.loadFromDisk(url: url)
+            }.value
+            guard !Task.isCancelled, let self = self, self.currentKey == key else { return }
+            if Self.memoryCache.count > 24 {
+                Self.memoryCache.removeAll()
+            }
+            Self.memoryCache[key] = loaded
+            self.asset = loaded
+            self.isLoading = false
+        }
+    }
+
+    nonisolated private static func loadFromDisk(url: URL) -> LoadedImageAsset {
+        let isSVG = url.pathExtension.lowercased() == "svg"
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let modDate = attrs?[.modificationDate] as? Date
-        if let existing = cache[url], existing.modDate == modDate {
-            return existing
-        }
-        guard let img = NSImage(contentsOf: url) else { return nil }
-        let pixelText: String
-        if let rep = img.representations.first, rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
-            pixelText = "\(rep.pixelsWide) × \(rep.pixelsHigh) px"
-        } else {
-            pixelText = "\(Int(img.size.width)) × \(Int(img.size.height)) pt"
-        }
         let sizeText: String
         if let size = attrs?[.size] as? Int64 {
             sizeText = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
         } else {
             sizeText = ""
         }
-        let entry = CachedImageEntry(image: img, modDate: modDate, pixelSizeText: pixelText, fileSizeText: sizeText)
-        if cache.count > 24 { cache.removeAll() }
-        cache[url] = entry
-        return entry
+
+        if isSVG {
+            return LoadedImageAsset(image: nil, pixelSizeText: "矢量 SVG", fileSizeText: sizeText, isSVG: true)
+        }
+
+        guard let img = NSImage(contentsOf: url) else {
+            return LoadedImageAsset(image: nil, pixelSizeText: "未知尺寸", fileSizeText: sizeText, isSVG: false)
+        }
+
+        let pixelText: String
+        if let rep = img.representations.first, rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
+            pixelText = "\(rep.pixelsWide) × \(rep.pixelsHigh) px"
+        } else {
+            pixelText = "\(Int(img.size.width)) × \(Int(img.size.height)) pt"
+        }
+        return LoadedImageAsset(image: img, pixelSizeText: pixelText, fileSizeText: sizeText, isSVG: false)
     }
+}
+
+private struct CheckerboardBackdrop: View {
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let tile: CGFloat = 12
+            let light = isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
+            let dark = isDark ? Color.white.opacity(0.02) : Color.black.opacity(0.015)
+
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(dark))
+
+            var y: CGFloat = 0
+            var row = 0
+            while y < size.height {
+                var x: CGFloat = (row % 2 == 0) ? 0 : tile
+                while x < size.width {
+                    ctx.fill(Path(CGRect(x: x, y: y, width: tile, height: tile)), with: .color(light))
+                    x += tile * 2
+                }
+                y += tile
+                row += 1
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private final class PinchZoomState: ObservableObject {
+    var baseZoom: Double? = nil
 }
 
 struct ImagePreviewView: View {
     let url: URL
     @ObservedObject var state: AppState
+    @StateObject private var loader = ImagePreviewLoader()
+    @StateObject private var pinchState = PinchZoomState()
 
     private var p: ThemePalette { state.theme.palette }
 
@@ -55,39 +152,44 @@ struct ImagePreviewView: View {
         url.pathExtension.lowercased() == "svg"
     }
 
-    private var cachedEntry: CachedImageEntry? {
-        guard !isSVG else { return nil }
-        return ImagePreviewCache.entry(for: url)
-    }
-
-    private var pixelSizeText: String {
-        if isSVG { return "矢量 SVG" }
-        return cachedEntry?.pixelSizeText ?? "未知尺寸"
-    }
-
-    private var fileSizeText: String {
-        if let cached = cachedEntry?.fileSizeText { return cached }
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? Int64 else {
-            return ""
-        }
-        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    private var isOneHundredPercentActive: Bool {
+        !state.imageFitToWindow && abs(state.imageZoom - 1.0) < 0.01
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(pixelSizeText)
+            HStack(spacing: 10) {
+                Text(loader.asset?.pixelSizeText ?? (isSVG ? "矢量 SVG" : "加载中…"))
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(p.textSecondary)
 
-                if !fileSizeText.isEmpty {
-                    Text("· \(fileSizeText)")
+                if let sizeText = loader.asset?.fileSizeText, !sizeText.isEmpty {
+                    Text("· \(sizeText)")
                         .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(p.textMuted)
                 }
 
                 Spacer()
+
+                Button {
+                    loader.showCheckerboard.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkerboard.rectangle")
+                            .font(.system(size: 11))
+                        Text("棋盘格")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(loader.showCheckerboard ? p.accentSoftBg : p.surfaceHover)
+                    )
+                    .foregroundStyle(loader.showCheckerboard ? p.accent : p.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("切换透明背景棋盘格底纹")
 
                 Button {
                     state.imageFitToWindow = true
@@ -110,14 +212,14 @@ struct ImagePreviewView: View {
                     state.imageZoom = 1.0
                 } label: {
                     Text("100%")
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11, weight: isOneHundredPercentActive ? .medium : .regular, design: .monospaced))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(!state.imageFitToWindow && abs(state.imageZoom - 1.0) < 0.01 ? p.accentSoftBg : p.surfaceHover)
+                                .fill(isOneHundredPercentActive ? p.accentSoftBg : p.surfaceHover)
                         )
-                        .foregroundStyle(p.textSecondary)
+                        .foregroundStyle(isOneHundredPercentActive ? p.accent : p.textSecondary)
                 }
                 .buttonStyle(.plain)
 
@@ -155,7 +257,7 @@ struct ImagePreviewView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Text("\(Int(state.imageZoom * 100))%")
+                    Text("\(Int(round(state.imageZoom * 100)))%")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(p.textMuted)
                         .frame(width: 38, alignment: .trailing)
@@ -173,9 +275,22 @@ struct ImagePreviewView: View {
                 ZStack {
                     p.previewBg
 
+                    if loader.showCheckerboard {
+                        CheckerboardBackdrop(isDark: state.theme.isDark)
+                    }
+
                     if isSVG {
-                        SVGImageWebView(url: url, zoom: state.imageFitToWindow ? 1.0 : state.imageZoom, isDark: state.theme.isDark, reloadVersion: state.activeTab.reloadVersion)
-                    } else if let img = cachedEntry?.image {
+                        SVGImageWebView(
+                            url: url,
+                            zoom: state.imageFitToWindow ? 1.0 : state.imageZoom,
+                            bgHex: p.svgPreviewBgHex,
+                            showCheckerboard: loader.showCheckerboard,
+                            reloadVersion: state.activeTab.reloadVersion,
+                            onZoomStep: { delta in
+                                state.stepPreviewZoom(by: delta)
+                            }
+                        )
+                    } else if let img = loader.asset?.image {
                         if state.imageFitToWindow {
                             Image(nsImage: img)
                                 .resizable()
@@ -197,6 +312,9 @@ struct ImagePreviewView: View {
                                     )
                             }
                         }
+                    } else if loader.isLoading {
+                        ProgressView()
+                            .controlSize(.small)
                     } else {
                         VStack(spacing: 10) {
                             Image(systemName: "photo.badge.exclamationmark")
@@ -208,45 +326,107 @@ struct ImagePreviewView: View {
                         }
                     }
                 }
+                .onHover { hovering in
+                    loader.isViewportHovered = hovering
+                }
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            if pinchState.baseZoom == nil {
+                                pinchState.baseZoom = state.imageZoom
+                            }
+                            let base = pinchState.baseZoom ?? 1.0
+                            state.imageFitToWindow = false
+                            state.imageZoom = min(max(base * Double(value), 0.2), 4.0)
+                        }
+                        .onEnded { _ in
+                            pinchState.baseZoom = nil
+                        }
+                )
             }
         }
+        .onAppear {
+            loader.onZoomStep = { delta in
+                state.stepPreviewZoom(by: delta)
+            }
+            loader.startScrollMonitorIfNeeded()
+            loader.load(url: url, reloadVersion: state.activeTab.reloadVersion)
+        }
+        .onDisappear {
+            loader.stopScrollMonitor()
+        }
+        .onChange(of: url) { newURL in
+            loader.load(url: newURL, reloadVersion: state.activeTab.reloadVersion)
+        }
+        .onChange(of: state.activeTab.reloadVersion) { newVersion in
+            loader.load(url: url, reloadVersion: newVersion)
+        }
+    }
+}
+
+private final class ZoomableSVGWebView: WKWebView {
+    var onZoomStep: ((Double) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) && abs(event.scrollingDeltaY) > 0.1 {
+            let step: Double = event.scrollingDeltaY > 0 ? 0.12 : -0.12
+            onZoomStep?(step)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        if abs(event.magnification) > 0.002 {
+            onZoomStep?(Double(event.magnification))
+            return
+        }
+        super.magnify(with: event)
     }
 }
 
 private struct SVGImageWebView: NSViewRepresentable {
     let url: URL
     let zoom: Double
-    let isDark: Bool
+    let bgHex: String
+    let showCheckerboard: Bool
     let reloadVersion: Int
+    var onZoomStep: ((Double) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     func makeNSView(context: Context) -> WKWebView {
-        let webView = WKWebView(frame: .zero)
+        let webView = ZoomableSVGWebView(frame: .zero)
+        webView.onZoomStep = onZoomStep
         webView.setValue(false, forKey: "drawsBackground")
-        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark, reloadVersion: reloadVersion)
+        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, bgHex: bgHex, showCheckerboard: showCheckerboard, reloadVersion: reloadVersion)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, isDark: isDark, reloadVersion: reloadVersion)
+        if let zoomable = webView as? ZoomableSVGWebView {
+            zoomable.onZoomStep = onZoomStep
+        }
+        context.coordinator.loadIfNeeded(into: webView, url: url, zoom: zoom, bgHex: bgHex, showCheckerboard: showCheckerboard, reloadVersion: reloadVersion)
     }
 
     final class Coordinator {
         private var lastURL: URL?
         private var lastZoom: Double = -1
-        private var lastIsDark: Bool?
+        private var lastBgHex: String?
+        private var lastCheckerboard: Bool?
         private var lastReloadVersion: Int = -1
 
-        func loadIfNeeded(into webView: WKWebView, url: URL, zoom: Double, isDark: Bool, reloadVersion: Int) {
-            let bg = isDark ? "#262A32" : "#FCFCFE"
+        func loadIfNeeded(into webView: WKWebView, url: URL, zoom: Double, bgHex: String, showCheckerboard: Bool, reloadVersion: Int) {
+            let bg = showCheckerboard ? "transparent" : bgHex
             if lastURL != url || lastReloadVersion != reloadVersion {
                 lastURL = url
                 lastReloadVersion = reloadVersion
                 lastZoom = zoom
-                lastIsDark = isDark
+                lastBgHex = bgHex
+                lastCheckerboard = showCheckerboard
                 let svgContent = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
                 let html = """
                 <!DOCTYPE html>
@@ -267,8 +447,9 @@ private struct SVGImageWebView: NSViewRepresentable {
                 return
             }
 
-            if lastIsDark != isDark {
-                lastIsDark = isDark
+            if lastBgHex != bgHex || lastCheckerboard != showCheckerboard {
+                lastBgHex = bgHex
+                lastCheckerboard = showCheckerboard
                 webView.evaluateJavaScript("document.documentElement.style.background='\(bg)';document.body.style.background='\(bg)';", completionHandler: nil)
             }
             if abs(lastZoom - zoom) > 0.005 {

@@ -289,7 +289,26 @@ enum CodeFormatter {
 
     private static func formatXML(_ input: String) -> String {
         let normalized = input.replacingOccurrences(of: "\r\n", with: "\n")
-        let spaced = normalized.replacingOccurrences(
+
+        // Protect CDATA blocks and XML comments verbatim so inner angle brackets are never split or indented
+        var protectedBlocks: [String] = []
+        var masked = normalized
+        if let rawRegex = try? NSRegularExpression(pattern: "<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<!--[\\s\\S]*?-->", options: []) {
+            let ns = masked as NSString
+            let matches = rawRegex.matches(in: masked, options: [], range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                let mutable = NSMutableString(string: masked)
+                for match in matches.reversed() {
+                    let original = ns.substring(with: match.range)
+                    let idx = protectedBlocks.count
+                    protectedBlocks.append(original)
+                    mutable.replaceCharacters(in: match.range, with: "<!--KVIEW_RAW_\(idx)-->")
+                }
+                masked = mutable as String
+            }
+        }
+
+        let spaced = masked.replacingOccurrences(
             of: ">\\s*<",
             with: ">\n<",
             options: .regularExpression
@@ -327,7 +346,12 @@ enum CodeFormatter {
                 }
             }
         }
-        return result.joined(separator: "\n") + (result.isEmpty ? "" : "\n")
+
+        var output = result.joined(separator: "\n") + (result.isEmpty ? "" : "\n")
+        for (idx, original) in protectedBlocks.enumerated() {
+            output = output.replacingOccurrences(of: "<!--KVIEW_RAW_\(idx)-->", with: original)
+        }
+        return output
     }
 
     private static func formatMarkdown(_ input: String) -> String {

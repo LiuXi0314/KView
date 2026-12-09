@@ -13,6 +13,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
 private final class ZoomablePreviewWebView: WKWebView {
     var onZoomStep: ((Double) -> Void)?
+    var onRequestAICitation: ((Bool) -> Void)?
 
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.command) && abs(event.scrollingDeltaY) > 0.1 {
@@ -30,11 +31,41 @@ private final class ZoomablePreviewWebView: WKWebView {
         }
         super.magnify(with: event)
     }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        let citeRefItem = NSMenuItem(
+            title: "复制 AI 路径行号 (@path#L起-L止)",
+            action: #selector(handleCopyAILineRef),
+            keyEquivalent: ""
+        )
+        citeRefItem.target = self
+
+        let citeQuoteItem = NSMenuItem(
+            title: "复制 AI 引用（含选中原文）",
+            action: #selector(handleCopyAIWithQuote),
+            keyEquivalent: ""
+        )
+        citeQuoteItem.target = self
+
+        menu.insertItem(NSMenuItem.separator(), at: 0)
+        menu.insertItem(citeQuoteItem, at: 0)
+        menu.insertItem(citeRefItem, at: 0)
+    }
+
+    @objc private func handleCopyAILineRef() {
+        onRequestAICitation?(false)
+    }
+
+    @objc private func handleCopyAIWithQuote() {
+        onRequestAICitation?(true)
+    }
 }
 
 struct MarkdownPreviewView: NSViewRepresentable {
     let tabID: UUID
     let markdown: String
+    var externalReloadVersion: Int = 0
     let fileKind: FileKind
     let theme: AppTheme
     let documentBaseURL: URL?
@@ -47,12 +78,24 @@ struct MarkdownPreviewView: NSViewRepresentable {
     let findJumpRequestID: UUID
     var outlineJumpHeadingIndex: Int = 0
     var outlineJumpRequestID: UUID = UUID()
+    var previewJumpLine: Int? = nil
+    var previewJumpAnchor: String? = nil
+    var previewJumpHighlightTerm: String? = nil
+    var previewJumpRequestID: UUID = UUID()
     var exportPDFRequestID: UUID? = nil
     var exportHTMLRequestID: UUID? = nil
+    var copyRichTextRequest: CopyRichTextRequest? = nil
+    var copyAICitationRequest: CopyAICitationRequest? = nil
     var documentTitle: String = "Untitled"
     var onZoomStep: ((Double) -> Void)? = nil
     var onToast: ((String) -> Void)? = nil
     var onConsumeExport: (() -> Void)? = nil
+    var onConsumeRichCopy: (() -> Void)? = nil
+    var onConsumeAICitation: (() -> Void)? = nil
+    var onActiveHeadingChange: ((Int) -> Void)? = nil
+    var onOpenRelativeLink: ((String) -> Void)? = nil
+    var onReceiveAICitationSelection: ((Int, Int, String, Bool) -> Void)? = nil
+    var onExternalDiffHint: ((Int?, Bool, Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -66,53 +109,87 @@ struct MarkdownPreviewView: NSViewRepresentable {
         config.userContentController.add(weakHandler, name: "copyText")
         config.userContentController.add(weakHandler, name: "copyImage")
         config.userContentController.add(weakHandler, name: "saveSVG")
+        config.userContentController.add(weakHandler, name: "activeHeading")
+        config.userContentController.add(weakHandler, name: "openRelativeLink")
+        config.userContentController.add(weakHandler, name: "aiCitation")
+        config.userContentController.add(weakHandler, name: "copyRichHTML")
+        config.userContentController.add(weakHandler, name: "externalDiffReport")
 
         let webView = ZoomablePreviewWebView(frame: .zero, configuration: config)
         webView.onZoomStep = onZoomStep
-        webView.navigationDelegate = context.coordinator
+        let coordinator = context.coordinator
+        webView.onRequestAICitation = { [weak coordinator] includeSnippet in
+            coordinator?.triggerAICitationExtraction(includeSnippet: includeSnippet)
+        }
+        webView.navigationDelegate = coordinator
         webView.setValue(false, forKey: "drawsBackground")
         webView.pageZoom = CGFloat(previewZoom)
 
-        context.coordinator.webView = webView
-        context.coordinator.lastTabID = tabID
-        context.coordinator.pendingMarkdown = markdown
-        context.coordinator.pendingFileKind = fileKind
-        context.coordinator.pendingTheme = theme
-        context.coordinator.pendingMaxWidth = maxWidth
-        context.coordinator.lastAppliedZoom = previewZoom
-        context.coordinator.currentBaseURL = documentBaseURL
-        context.coordinator.documentTitle = documentTitle
-        context.coordinator.onToast = onToast
-        context.coordinator.onConsumeExport = onConsumeExport
-        context.coordinator.lastOutlineJumpID = outlineJumpRequestID
+        coordinator.webView = webView
+        coordinator.lastTabID = tabID
+        coordinator.lastExternalReloadVersion = externalReloadVersion
+        coordinator.pendingMarkdown = markdown
+        coordinator.pendingFileKind = fileKind
+        coordinator.pendingTheme = theme
+        coordinator.pendingMaxWidth = maxWidth
+        coordinator.lastAppliedZoom = previewZoom
+        coordinator.currentBaseURL = documentBaseURL
+        coordinator.documentTitle = documentTitle
+        coordinator.onToast = onToast
+        coordinator.onConsumeExport = onConsumeExport
+        coordinator.onConsumeRichCopy = onConsumeRichCopy
+        coordinator.onConsumeAICitation = onConsumeAICitation
+        coordinator.onActiveHeadingChange = onActiveHeadingChange
+        coordinator.onOpenRelativeLink = onOpenRelativeLink
+        coordinator.onReceiveAICitationSelection = onReceiveAICitationSelection
+        coordinator.onExternalDiffHint = onExternalDiffHint
+        coordinator.lastOutlineJumpID = outlineJumpRequestID
+        coordinator.lastPreviewJumpID = previewJumpRequestID
         if let pdfID = exportPDFRequestID {
-            context.coordinator.lastExportPDFID = pdfID
-            context.coordinator.pendingExportPDF = true
+            coordinator.lastExportPDFID = pdfID
+            coordinator.pendingExportPDF = true
         }
         if let htmlID = exportHTMLRequestID {
-            context.coordinator.lastExportHTMLID = htmlID
-            context.coordinator.pendingExportHTML = true
+            coordinator.lastExportHTMLID = htmlID
+            coordinator.pendingExportHTML = true
+        }
+        if let richReq = copyRichTextRequest {
+            coordinator.lastRichCopyID = richReq.id
+            coordinator.pendingRichCopyLight = richReq.forceLightPublishTheme
         }
         webView.loadHTMLString(Self.resolvedHTMLTemplate, baseURL: documentBaseURL)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        let coordinator = context.coordinator
         if let zoomWebView = webView as? ZoomablePreviewWebView {
             zoomWebView.onZoomStep = onZoomStep
+            zoomWebView.onRequestAICitation = { [weak coordinator] includeSnippet in
+                coordinator?.triggerAICitationExtraction(includeSnippet: includeSnippet)
+            }
         }
-        context.coordinator.documentTitle = documentTitle
-        context.coordinator.onToast = onToast
-        context.coordinator.onConsumeExport = onConsumeExport
-        context.coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.resolvedHTMLTemplate)
-        context.coordinator.updateTheme(theme)
-        context.coordinator.updateContent(markdown, kind: fileKind, tabID: tabID)
-        context.coordinator.updateScroll(scrollFraction)
-        context.coordinator.updateMaxWidth(maxWidth)
-        context.coordinator.updateZoom(previewZoom)
-        context.coordinator.updateFind(query: findQuery, index: findCurrentIndex, caseSensitive: findCaseSensitive, jumpID: findJumpRequestID)
-        context.coordinator.updateOutlineJump(index: outlineJumpHeadingIndex, jumpID: outlineJumpRequestID)
-        context.coordinator.updateExports(pdfID: exportPDFRequestID, htmlID: exportHTMLRequestID)
+        coordinator.documentTitle = documentTitle
+        coordinator.onToast = onToast
+        coordinator.onConsumeExport = onConsumeExport
+        coordinator.onConsumeRichCopy = onConsumeRichCopy
+        coordinator.onConsumeAICitation = onConsumeAICitation
+        coordinator.onActiveHeadingChange = onActiveHeadingChange
+        coordinator.onOpenRelativeLink = onOpenRelativeLink
+        coordinator.onReceiveAICitationSelection = onReceiveAICitationSelection
+        coordinator.onExternalDiffHint = onExternalDiffHint
+        coordinator.updateBaseURLIfNeeded(documentBaseURL, template: Self.resolvedHTMLTemplate)
+        coordinator.updateTheme(theme)
+        coordinator.updateContent(markdown, kind: fileKind, tabID: tabID, externalReloadVersion: externalReloadVersion)
+        coordinator.updateScroll(scrollFraction)
+        coordinator.updateMaxWidth(maxWidth)
+        coordinator.updateZoom(previewZoom)
+        coordinator.updateFind(query: findQuery, index: findCurrentIndex, caseSensitive: findCaseSensitive, jumpID: findJumpRequestID)
+        coordinator.updateOutlineJump(index: outlineJumpHeadingIndex, jumpID: outlineJumpRequestID)
+        coordinator.updatePreviewJump(line: previewJumpLine, anchor: previewJumpAnchor, highlightTerm: previewJumpHighlightTerm, jumpID: previewJumpRequestID)
+        coordinator.updateExports(pdfID: exportPDFRequestID, htmlID: exportHTMLRequestID)
+        coordinator.updateRichCopy(request: copyRichTextRequest)
+        coordinator.updateAICitation(request: copyAICitationRequest)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -120,13 +197,21 @@ struct MarkdownPreviewView: NSViewRepresentable {
         var isLoaded = false
         var currentBaseURL: URL?
         var lastTabID: UUID?
+        var lastExternalReloadVersion: Int = 0
         var documentTitle: String = "Untitled"
         var onToast: ((String) -> Void)?
         var onConsumeExport: (() -> Void)?
+        var onConsumeRichCopy: (() -> Void)?
+        var onConsumeAICitation: (() -> Void)?
+        var onActiveHeadingChange: ((Int) -> Void)?
+        var onOpenRelativeLink: ((String) -> Void)?
+        var onReceiveAICitationSelection: ((Int, Int, String, Bool) -> Void)?
+        var onExternalDiffHint: ((Int?, Bool, Int) -> Void)?
         var pendingMarkdown: String = ""
         var pendingFileKind: FileKind = .markdown
         var pendingTheme: AppTheme = .dark
         var pendingMaxWidth: Double = 0
+        var pendingExternalReload: Bool = false
         private var lastRenderedMarkdown: String = ""
         private var lastRenderedKind: FileKind?
         private var lastAppliedTheme: AppTheme?
@@ -134,12 +219,52 @@ struct MarkdownPreviewView: NSViewRepresentable {
         private var lastAppliedMaxWidth: Double = -1
         private var debounceWorkItem: DispatchWorkItem?
         var lastOutlineJumpID: UUID?
+        var lastPreviewJumpID: UUID?
+        var pendingPreviewJump: (line: Int?, anchor: String?, term: String?)? = nil
         var lastExportPDFID: UUID?
         var lastExportHTMLID: UUID?
+        var lastRichCopyID: UUID?
+        var lastAICitationID: UUID?
         var pendingExportPDF: Bool = false
         var pendingExportHTML: Bool = false
+        var pendingRichCopyLight: Bool? = nil
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "activeHeading", let num = message.body as? NSNumber {
+                onActiveHeadingChange?(num.intValue)
+                return
+            }
+            if message.name == "openRelativeLink", let href = message.body as? String {
+                onOpenRelativeLink?(href)
+                return
+            }
+            if message.name == "aiCitation", let dict = message.body as? [String: Any] {
+                let sLine = (dict["startLine"] as? Int) ?? 1
+                let eLine = (dict["endLine"] as? Int) ?? sLine
+                let snippet = (dict["snippet"] as? String) ?? ""
+                let includeSnippet = (dict["includeSnippet"] as? Bool) ?? false
+                onReceiveAICitationSelection?(sLine, eLine, snippet, includeSnippet)
+                return
+            }
+            if message.name == "externalDiffReport", let dict = message.body as? [String: Any] {
+                let changedCount = (dict["changedCount"] as? Int) ?? 0
+                let outLine = dict["outOfViewLine"] as? Int
+                let isAbove = (dict["isAbove"] as? Bool) ?? false
+                onExternalDiffHint?(outLine, isAbove, changedCount)
+                return
+            }
+            if message.name == "copyRichHTML", let dict = message.body as? [String: Any], let html = dict["html"] as? String {
+                let plain = (dict["text"] as? String) ?? ""
+                let lightMode = (dict["lightPublish"] as? Bool) ?? true
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                if let htmlData = html.data(using: .utf8) {
+                    pb.setData(htmlData, forType: .html)
+                }
+                pb.setString(plain, forType: .string)
+                onToast?(lightMode ? "已复制富文本（公众号 / 飞书白底排版）" : "已按当前主题复制富文本")
+                return
+            }
             if message.name == "copyText", let text = message.body as? String {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
@@ -187,7 +312,13 @@ struct MarkdownPreviewView: NSViewRepresentable {
             isLoaded = true
             applyThemeNow(pendingTheme)
             applyMaxWidthNow(pendingMaxWidth)
-            renderNow(pendingMarkdown, kind: pendingFileKind)
+            let isExt = pendingExternalReload
+            pendingExternalReload = false
+            renderNow(pendingMarkdown, kind: pendingFileKind, isExternalReload: isExt, resetFingerprints: !isExt)
+            if let jump = pendingPreviewJump {
+                pendingPreviewJump = nil
+                executePreviewJump(line: jump.line, anchor: jump.anchor, highlightTerm: jump.term)
+            }
             if pendingExportPDF || pendingExportHTML {
                 let runPDF = pendingExportPDF
                 let runHTML = pendingExportHTML
@@ -202,6 +333,15 @@ struct MarkdownPreviewView: NSViewRepresentable {
                     if runHTML { self.exportHTML(from: webView) }
                 }
             }
+            if let forceLight = pendingRichCopyLight {
+                pendingRichCopyLight = nil
+                DispatchQueue.main.async { [weak self] in
+                    self?.onConsumeRichCopy?()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    self?.triggerRichTextCopy(forceLightPublishTheme: forceLight)
+                }
+            }
         }
 
         func webView(
@@ -211,6 +351,22 @@ struct MarkdownPreviewView: NSViewRepresentable {
         ) {
             if navigationAction.navigationType == .linkActivated,
                let url = navigationAction.request.url {
+                if url.isFileURL {
+                    let basePath = currentBaseURL?.standardizedFileURL.path ?? ""
+                    let targetPath = url.standardizedFileURL.path
+                    if !basePath.isEmpty && targetPath.hasPrefix(basePath) {
+                        var rel = String(targetPath.dropFirst(basePath.count))
+                        if rel.hasPrefix("/") { rel.removeFirst() }
+                        if let frag = url.fragment, !frag.isEmpty {
+                            rel += "#\(frag)"
+                        }
+                        onOpenRelativeLink?(rel)
+                    } else {
+                        onOpenRelativeLink?(targetPath)
+                    }
+                    decisionHandler(.cancel)
+                    return
+                }
                 NSWorkspace.shared.open(url)
                 decisionHandler(.cancel)
                 return
@@ -218,39 +374,61 @@ struct MarkdownPreviewView: NSViewRepresentable {
             decisionHandler(.allow)
         }
 
-        func updateContent(_ text: String, kind: FileKind, tabID: UUID) {
+        func updateContent(_ text: String, kind: FileKind, tabID: UUID, externalReloadVersion: Int) {
             let tabChanged = (lastTabID != tabID)
+            let isExternalReload = !tabChanged && (externalReloadVersion != lastExternalReloadVersion)
             lastTabID = tabID
+            lastExternalReloadVersion = externalReloadVersion
             pendingMarkdown = text
             pendingFileKind = kind
+            if isExternalReload {
+                pendingExternalReload = true
+            }
             guard isLoaded else { return }
-            if !tabChanged && text == lastRenderedMarkdown && kind == lastRenderedKind { return }
+            if !tabChanged && !isExternalReload && text == lastRenderedMarkdown && kind == lastRenderedKind { return }
 
             debounceWorkItem?.cancel()
             if tabChanged {
+                pendingExternalReload = false
                 lastScrollFraction = -1
-                renderNow(text, kind: kind)
+                renderNow(text, kind: kind, isExternalReload: false, resetFingerprints: true)
                 webView?.evaluateJavaScript("window.scrollTo(0, 0);", completionHandler: nil)
                 return
             }
+            if isExternalReload {
+                pendingExternalReload = false
+                renderNow(text, kind: kind, isExternalReload: true, resetFingerprints: false)
+                return
+            }
+            let delay: TimeInterval
+            let length = text.utf16.count
+            if length > 50_000 {
+                delay = 0.24
+            } else if length > 12_000 || text.contains("```mermaid") || text.contains("```plantuml") || text.contains("@startuml") {
+                delay = 0.15
+            } else {
+                delay = 0.05
+            }
             let item = DispatchWorkItem { [weak self] in
-                self?.renderNow(text, kind: kind)
+                self?.renderNow(text, kind: kind, isExternalReload: false, resetFingerprints: false)
             }
             debounceWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
         }
 
-        private func renderNow(_ text: String, kind: FileKind) {
+        private func renderNow(_ text: String, kind: FileKind, isExternalReload: Bool, resetFingerprints: Bool) {
             guard isLoaded, let webView = webView else { return }
             lastRenderedMarkdown = text
             lastRenderedKind = kind
             let base64 = Data(text.utf8).base64EncodedString()
+            let extFlag = isExternalReload ? "true" : "false"
+            let resetFlag = resetFingerprints ? "true" : "false"
             switch kind {
             case .markdown:
-                webView.evaluateJavaScript("window.updateContent('\(base64)', 'markdown', '');", completionHandler: nil)
+                webView.evaluateJavaScript("window.updateContent('\(base64)', 'markdown', '', \(extFlag), \(resetFlag));", completionHandler: nil)
             case .code(let lang):
                 let escapedLang = lang.replacingOccurrences(of: "'", with: "")
-                webView.evaluateJavaScript("window.updateContent('\(base64)', 'code', '\(escapedLang)');", completionHandler: nil)
+                webView.evaluateJavaScript("window.updateContent('\(base64)', 'code', '\(escapedLang)', \(extFlag), \(resetFlag));", completionHandler: nil)
             case .image, .pdf:
                 break
             }
@@ -318,6 +496,62 @@ struct MarkdownPreviewView: NSViewRepresentable {
             guard jumpID != lastOutlineJumpID else { return }
             lastOutlineJumpID = jumpID
             webView.evaluateJavaScript("window.scrollToHeading(\(index));", completionHandler: nil)
+        }
+
+        func updatePreviewJump(line: Int?, anchor: String?, highlightTerm: String?, jumpID: UUID) {
+            guard jumpID != lastPreviewJumpID else { return }
+            lastPreviewJumpID = jumpID
+            guard line != nil || (anchor != nil && !(anchor?.isEmpty ?? true)) else { return }
+            if isLoaded {
+                executePreviewJump(line: line, anchor: anchor, highlightTerm: highlightTerm)
+            } else {
+                pendingPreviewJump = (line, anchor, highlightTerm)
+            }
+        }
+
+        private func executePreviewJump(line: Int?, anchor: String?, highlightTerm: String?) {
+            guard let webView = webView else { return }
+            if let line = line {
+                let termB64 = Data((highlightTerm ?? "").utf8).base64EncodedString()
+                webView.evaluateJavaScript("window.scrollToSourceLine(\(line), '\(termB64)');", completionHandler: nil)
+            } else if let anchor = anchor, !anchor.isEmpty {
+                let anchorB64 = Data(anchor.utf8).base64EncodedString()
+                webView.evaluateJavaScript("window.scrollToAnchorSlug('\(anchorB64)');", completionHandler: nil)
+            }
+        }
+
+        func updateRichCopy(request: CopyRichTextRequest?) {
+            guard let req = request, req.id != lastRichCopyID else { return }
+            lastRichCopyID = req.id
+            if isLoaded {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onConsumeRichCopy?()
+                }
+                triggerRichTextCopy(forceLightPublishTheme: req.forceLightPublishTheme)
+            } else {
+                pendingRichCopyLight = req.forceLightPublishTheme
+            }
+        }
+
+        private func triggerRichTextCopy(forceLightPublishTheme: Bool) {
+            guard let webView = webView else { return }
+            webView.evaluateJavaScript("window.copyAsRichText(\(forceLightPublishTheme ? "true" : "false"));", completionHandler: nil)
+        }
+
+        func updateAICitation(request: CopyAICitationRequest?) {
+            guard let req = request, req.id != lastAICitationID else { return }
+            lastAICitationID = req.id
+            DispatchQueue.main.async { [weak self] in
+                self?.onConsumeAICitation?()
+            }
+            if isLoaded {
+                triggerAICitationExtraction(includeSnippet: req.includeSnippet)
+            }
+        }
+
+        func triggerAICitationExtraction(includeSnippet: Bool) {
+            guard isLoaded, let webView = webView else { return }
+            webView.evaluateJavaScript("window.extractAICitation(\(includeSnippet ? "true" : "false"));", completionHandler: nil)
         }
 
         func updateExports(pdfID: UUID?, htmlID: UUID?) {
@@ -423,61 +657,90 @@ struct MarkdownPreviewView: NSViewRepresentable {
     <style>
       :root, html[data-theme="dark"] {
         color-scheme: dark;
-        --bg: #262A32;
-        --surface: #2E333D;
-        --border: #3B4252;
-        --subtle-border: rgba(255,255,255,0.08);
-        --text: #DCE1EC;
+        --bg: #2A2F3A;
+        --surface: #333947;
+        --border: #434B5D;
+        --subtle-border: rgba(255,255,255,0.09);
+        --text: #DFE5F0;
         --heading: #F1F4FA;
         --strong: #F5F7FC;
-        --muted: #939CAE;
-        --accent: #6FA6FF;
-        --quote-bg: rgba(111, 166, 255, 0.09);
-        --quote-text: #C4CCDE;
-        --inline-code-bg: rgba(255, 255, 255, 0.09);
-        --inline-code-text: #E9C182;
-        --code-bg: #1E222A;
-        --code-header: #232730;
-        --code-text: #DCE1EC;
-        --table-stripe: rgba(255, 255, 255, 0.025);
-        --uml-bg: #1F232B;
-        --tok-kw: #C678DD;
-        --tok-str: #98C379;
-        --tok-com: #7A8396;
-        --tok-num: #D19A66;
-        --tok-type: #E5C07B;
-        --tok-fn: #61AFEF;
-        --tok-prop: #56B6C2;
-        --tok-tag: #E06C75;
+        --muted: #98A2B5;
+        --accent: #77ADFF;
+        --quote-bg: rgba(119, 173, 255, 0.10);
+        --quote-text: #C8D0E0;
+        --inline-code-bg: rgba(255, 255, 255, 0.095);
+        --inline-code-text: #ECC589;
+        --code-bg: #232832;
+        --code-header: #282E3A;
+        --code-text: #DFE5F0;
+        --table-stripe: rgba(255, 255, 255, 0.03);
+        --uml-bg: #242934;
+        --tok-kw: #C982E0;
+        --tok-str: #9EC881;
+        --tok-com: #8A94A7;
+        --tok-num: #D7A16E;
+        --tok-type: #E8C582;
+        --tok-fn: #6AB5F3;
+        --tok-prop: #5FBCC8;
+        --tok-tag: #E4747D;
       }
       html[data-theme="light"] {
         color-scheme: light;
-        --bg: #FCFCFE;
-        --surface: #F3F5F9;
-        --border: #DFE4EE;
+        --bg: #F5F6F9;
+        --surface: #ECEFF4;
+        --border: #DBE0EA;
         --subtle-border: rgba(15, 23, 42, 0.08);
-        --text: #242936;
-        --heading: #111622;
-        --strong: #0F141F;
-        --muted: #6B7280;
-        --accent: #2563EB;
-        --quote-bg: rgba(37, 99, 235, 0.06);
+        --text: #252A35;
+        --heading: #161B26;
+        --strong: #131822;
+        --muted: #667081;
+        --accent: #2262D8;
+        --quote-bg: rgba(34, 98, 216, 0.06);
         --quote-text: #475569;
         --inline-code-bg: rgba(15, 23, 42, 0.065);
-        --inline-code-text: #B45309;
-        --code-bg: #F4F6FA;
-        --code-header: #ECEFF5;
-        --code-text: #242936;
-        --table-stripe: rgba(15, 23, 42, 0.02);
-        --uml-bg: #F6F8FC;
-        --tok-kw: #9A34A8;
-        --tok-str: #1B7F37;
-        --tok-com: #8A94A6;
-        --tok-num: #B45309;
-        --tok-type: #9A6700;
-        --tok-fn: #1D63D2;
-        --tok-prop: #0E7490;
-        --tok-tag: #CF222E;
+        --inline-code-text: #B0540C;
+        --code-bg: #ECEFF5;
+        --code-header: #E4E8F0;
+        --code-text: #252A35;
+        --table-stripe: rgba(15, 23, 42, 0.024);
+        --uml-bg: #EFF2F7;
+        --tok-kw: #9636A4;
+        --tok-str: #1D7C38;
+        --tok-com: #747E90;
+        --tok-num: #B0540C;
+        --tok-type: #966605;
+        --tok-fn: #2064CE;
+        --tok-prop: #11748F;
+        --tok-tag: #CA2733;
+      }
+      html[data-theme="sepia"] {
+        color-scheme: light;
+        --bg: #F4EEE1;
+        --surface: #EAE2D2;
+        --border: #DDD3BF;
+        --subtle-border: rgba(71, 54, 31, 0.10);
+        --text: #332B23;
+        --heading: #231C15;
+        --strong: #1E1812;
+        --muted: #786857;
+        --accent: #A45324;
+        --quote-bg: rgba(164, 83, 36, 0.075);
+        --quote-text: #5B4E40;
+        --inline-code-bg: rgba(71, 54, 31, 0.08);
+        --inline-code-text: #96491E;
+        --code-bg: #ECE4D3;
+        --code-header: #E4DAC6;
+        --code-text: #332B23;
+        --table-stripe: rgba(71, 54, 31, 0.03);
+        --uml-bg: #EFE8D8;
+        --tok-kw: #883C7C;
+        --tok-str: #3A773C;
+        --tok-com: #8B7C6B;
+        --tok-num: #AE571D;
+        --tok-type: #956615;
+        --tok-fn: #2D6496;
+        --tok-prop: #257474;
+        --tok-tag: #B43732;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -620,6 +883,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
       html[data-theme="light"] .code-line.code-pair-tail {
         background: rgba(37, 99, 235, 0.10);
       }
+      html[data-theme="sepia"] .code-line.code-pair-head,
+      html[data-theme="sepia"] .code-line.code-pair-tail {
+        background: rgba(164, 83, 36, 0.11);
+      }
       .code-pair-guide {
         position: absolute;
         width: 0;
@@ -735,8 +1002,36 @@ struct MarkdownPreviewView: NSViewRepresentable {
       html[data-theme="light"] .uml-box svg text[fill="#B7C5E8"],
       html[data-theme="light"] .uml-box svg text[fill="#A9B1D6"],
       html[data-theme="light"] .uml-box svg text[fill="#B6C2E8"],
-      html[data-theme="light"] .uml-box svg text[fill="#8B96B8"] { fill: #475569; }
-      html[data-theme="light"] .uml-box svg line { stroke: #CBD5E1; }
+      html[data-theme="light"] .uml-box svg text[fill="#8B96B8"],
+      html[data-theme="light"] .uml-box svg text[fill="#9AA2BC"] { fill: #475569; }
+      html[data-theme="light"] .uml-box svg path[fill="#13141A"] { fill: #EFF2F7; }
+      html[data-theme="sepia"] .uml-box svg rect[fill="#1C1F2B"],
+      html[data-theme="sepia"] .uml-box svg rect[fill="#1B1D26"],
+      html[data-theme="sepia"] .uml-box svg rect[fill="#1E212E"],
+      html[data-theme="sepia"] .uml-box svg polygon[fill="#1E212E"] {
+        fill: #FAF5EB;
+        stroke: #CFC3AC;
+      }
+      html[data-theme="sepia"] .uml-box svg path[fill="#232736"] { fill: #EDE5D4; }
+      html[data-theme="sepia"] .uml-box svg path[fill="#13141A"] { fill: #EFE8D8; }
+      html[data-theme="sepia"] .uml-box svg rect[fill="#1B1D27"],
+      html[data-theme="sepia"] .uml-box svg rect[fill="#1C1E28"] {
+        fill: #FAF5EB;
+        stroke: #CFC3AC;
+      }
+      html[data-theme="sepia"] .uml-box svg rect[stroke-dasharray="5 4"] {
+        fill: #A45324;
+        fill-opacity: 0.055;
+        stroke: #B5A58B;
+      }
+      html[data-theme="sepia"] .uml-box svg text[fill="#E6E9F4"],
+      html[data-theme="sepia"] .uml-box svg text[fill="#EEF0F8"] { fill: #2B231B; }
+      html[data-theme="sepia"] .uml-box svg text[fill="#C8CDD9"],
+      html[data-theme="sepia"] .uml-box svg text[fill="#B7C5E8"],
+      html[data-theme="sepia"] .uml-box svg text[fill="#A9B1D6"],
+      html[data-theme="sepia"] .uml-box svg text[fill="#B6C2E8"],
+      html[data-theme="sepia"] .uml-box svg text[fill="#8B96B8"],
+      html[data-theme="sepia"] .uml-box svg text[fill="#9AA2BC"] { fill: #4E4032; }
       table {
         width: 100%;
         border-collapse: collapse;
@@ -840,6 +1135,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
       html[data-theme="light"] .tree-node.pair-active > .tree-children > .tree-row.tree-tail {
         background: rgba(37, 99, 235, 0.10);
       }
+      html[data-theme="sepia"] .tree-node.pair-active > .tree-row.tree-head,
+      html[data-theme="sepia"] .tree-node.pair-active > .tree-children > .tree-row.tree-tail {
+        background: rgba(164, 83, 36, 0.11);
+      }
       .tree-node.pair-active > .tree-row.tree-head .tree-brace,
       .tree-node.pair-active > .tree-children > .tree-row.tree-tail .tree-brace {
         color: var(--accent);
@@ -889,10 +1188,205 @@ struct MarkdownPreviewView: NSViewRepresentable {
         color: #E06C75;
         font-size: 12px;
       }
+      /* YAML Frontmatter Card */
+      details.frontmatter-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 8px 14px;
+        margin: 0 0 1.4em;
+        font-size: 12.5px;
+      }
+      details.frontmatter-card > summary {
+        cursor: pointer;
+        user-select: none;
+        font-weight: 600;
+        color: var(--muted);
+        font-size: 11.5px;
+        letter-spacing: 0.03em;
+        outline: none;
+      }
+      .frontmatter-grid {
+        display: grid;
+        grid-template-columns: minmax(84px, max-content) 1fr;
+        gap: 5px 14px;
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--subtle-border);
+      }
+      .fm-key {
+        font-family: "SF Mono", Menlo, monospace;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .fm-val { color: var(--text); word-break: break-word; }
+      .fm-tag {
+        display: inline-block;
+        padding: 1px 7px;
+        margin: 1px 4px 1px 0;
+        border-radius: 999px;
+        font-size: 11px;
+        background: var(--inline-code-bg);
+        color: var(--accent);
+        border: 1px solid var(--subtle-border);
+      }
+      /* GitHub Alerts */
+      .md-alert {
+        margin: 1.05em 0;
+        padding: 11px 16px;
+        border-left: 3.5px solid var(--accent);
+        border-radius: 0 9px 9px 0;
+        background: var(--quote-bg);
+      }
+      .md-alert-title {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-weight: 600;
+        font-size: 0.94em;
+        margin-bottom: 4px;
+      }
+      .md-alert-title svg { width: 15px; height: 15px; flex-shrink: 0; }
+      .md-alert-body > p:first-child { margin-top: 0.15em; }
+      .md-alert-body > p:last-child { margin-bottom: 0.1em; }
+      .md-alert-note { border-left-color: #4C8BF5; background: rgba(76, 139, 245, 0.09); }
+      .md-alert-note .md-alert-title { color: #4C8BF5; }
+      .md-alert-tip { border-left-color: #34A853; background: rgba(52, 168, 83, 0.09); }
+      .md-alert-tip .md-alert-title { color: #34A853; }
+      .md-alert-important { border-left-color: #9B67E6; background: rgba(155, 103, 230, 0.09); }
+      .md-alert-important .md-alert-title { color: #9B67E6; }
+      .md-alert-warning { border-left-color: #D98A1C; background: rgba(217, 138, 28, 0.10); }
+      .md-alert-warning .md-alert-title { color: #D98A1C; }
+      .md-alert-caution { border-left-color: #DC4C46; background: rgba(220, 76, 70, 0.10); }
+      .md-alert-caution .md-alert-title { color: #DC4C46; }
+      /* Highlight, MathML & Footnotes */
+      mark.md-highlight {
+        background: rgba(245, 194, 66, 0.28);
+        color: inherit;
+        padding: 1px 4px;
+        border-radius: 4px;
+      }
+      html[data-theme="light"] mark.md-highlight,
+      html[data-theme="sepia"] mark.md-highlight {
+        background: rgba(245, 184, 46, 0.36);
+      }
+      .math-block {
+        margin: 1.05em 0;
+        padding: 10px 14px;
+        overflow-x: auto;
+        text-align: center;
+        font-size: 1.08em;
+      }
+      .math-inline {
+        font-size: 1.03em;
+        padding: 0 1px;
+      }
+      sup.footnote-ref { font-size: 0.76em; line-height: 0; margin: 0 1px; }
+      sup.footnote-ref a {
+        padding: 0 3px;
+        border-radius: 4px;
+        background: var(--inline-code-bg);
+      }
+      .footnotes-section {
+        margin-top: 2.4em;
+        font-size: 0.88em;
+        color: var(--muted);
+      }
+      .footnotes-section ol { padding-left: 1.5em; }
+      .footnotes-section li { margin: 0.4em 0; }
+      .footnote-backref { margin-left: 6px; font-size: 0.92em; user-select: none; }
+      /* AI External Hot-Reload Diff Flash & Jump Flash */
+      @keyframes aiDiffPulse {
+        0% { background-color: rgba(119, 173, 255, 0.24); box-shadow: inset 3px 0 0 var(--accent); }
+        65% { background-color: rgba(119, 173, 255, 0.14); box-shadow: inset 3px 0 0 var(--accent); }
+        100% { background-color: transparent; box-shadow: inset 0 0 0 transparent; }
+      }
+      .ai-diff-flash {
+        animation: aiDiffPulse 2.6s ease-out forwards;
+        border-radius: 5px;
+      }
+      .line-jump-flash {
+        background-color: rgba(242, 169, 59, 0.25) !important;
+        box-shadow: inset 3px 0 0 var(--accent);
+        transition: background-color 0.6s ease;
+      }
+      /* Inline Image Zoomable & Lightbox */
+      img.md-zoomable-img {
+        cursor: zoom-in;
+        transition: transform 0.14s ease, box-shadow 0.14s ease;
+      }
+      img.md-zoomable-img:hover {
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
+      }
+      #img-lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        flex-direction: column;
+        background: rgba(14, 17, 24, 0.82);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+      }
+      #img-lightbox.open { display: flex; }
+      #img-lightbox-stage {
+        max-width: 92vw;
+        max-height: 82vh;
+        overflow: auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #img-lightbox-target {
+        max-width: 90vw;
+        max-height: 80vh;
+        margin: 0;
+        border-radius: 10px;
+        box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+        transform-origin: center center;
+        transition: transform 0.12s ease-out;
+      }
+      .lightbox-bar {
+        margin-top: 14px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: rgba(32, 37, 48, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #E6ECF8;
+        font-size: 12px;
+      }
+      .lightbox-btn {
+        background: rgba(255, 255, 255, 0.10);
+        color: #F1F5F9;
+        border: none;
+        border-radius: 999px;
+        padding: 2px 9px;
+        font-size: 11.5px;
+        cursor: pointer;
+      }
+      .lightbox-btn:hover { background: rgba(255, 255, 255, 0.22); }
     </style>
     </head>
     <body>
     <article id="content"></article>
+    <div id="img-lightbox" onclick="window.closeImageLightbox(event)">
+      <div id="img-lightbox-stage">
+        <img id="img-lightbox-target" alt="" />
+      </div>
+      <div class="lightbox-bar" onclick="event.stopPropagation()">
+        <span id="img-lightbox-caption" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.82;"></span>
+        <button class="lightbox-btn" onclick="window.stepLightboxZoom(-0.25)">−</button>
+        <span id="img-lightbox-zoom" style="font-family:'SF Mono',Menlo,monospace;min-width:42px;text-align:center;">100%</span>
+        <button class="lightbox-btn" onclick="window.stepLightboxZoom(0.25)">+</button>
+        <button class="lightbox-btn" onclick="window.stepLightboxZoom(0)">重置</button>
+        <button class="lightbox-btn" onclick="window.closeImageLightbox()">关闭 (Esc)</button>
+      </div>
+    </div>
     <script>
       function escapeHtml(str) {
         return str
@@ -1675,10 +2169,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
 
         function colorMember(m) {
           const esc = escapeHtml(m);
-          if (m.startsWith("+")) return `<tspan fill="#98C379">+</tspan>${esc.slice(1)}`;
-          if (m.startsWith("-")) return `<tspan fill="#F7768E">-</tspan>${esc.slice(1)}`;
-          if (m.startsWith("#")) return `<tspan fill="#E0AF68">#</tspan>${esc.slice(1)}`;
-          if (m.startsWith("~")) return `<tspan fill="#7DCFFF">~</tspan>${esc.slice(1)}`;
+          if (m.startsWith("+")) return `<tspan fill="var(--tok-str)">+</tspan>${esc.slice(1)}`;
+          if (m.startsWith("-")) return `<tspan fill="var(--tok-tag)">-</tspan>${esc.slice(1)}`;
+          if (m.startsWith("#")) return `<tspan fill="var(--tok-num)">#</tspan>${esc.slice(1)}`;
+          if (m.startsWith("~")) return `<tspan fill="var(--tok-prop)">~</tspan>${esc.slice(1)}`;
           return esc;
         }
 
@@ -1687,7 +2181,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         svgParts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}" width="${Math.ceil(totalW)}" height="${Math.ceil(totalH)}">`);
         svgParts.push(`<defs>
           <marker id="${uid}-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse">
-            <path d="M 1 1.5 L 11 6 L 1 10.5 Z" fill="#13141A" stroke="#7AA2F7" stroke-width="1.4"/>
+            <path d="M 1 1.5 L 11 6 L 1 10.5 Z" fill="var(--uml-bg)" stroke="#7AA2F7" stroke-width="1.4"/>
           </marker>
           <marker id="${uid}-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
             <path d="M 1.5 1.5 L 9 5 L 1.5 8.5" fill="none" stroke="#8E96B0" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1696,7 +2190,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
             <path d="M 1 5 L 7 1.2 L 13 5 L 7 8.8 Z" fill="#7AA2F7" stroke="#7AA2F7" stroke-width="1.2"/>
           </marker>
           <marker id="${uid}-agg" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="13" markerHeight="10" orient="auto-start-reverse">
-            <path d="M 1 5 L 7 1.2 L 13 5 L 7 8.8 Z" fill="#13141A" stroke="#7AA2F7" stroke-width="1.3"/>
+            <path d="M 1 5 L 7 1.2 L 13 5 L 7 8.8 Z" fill="var(--uml-bg)" stroke="#7AA2F7" stroke-width="1.3"/>
           </marker>
         </defs>`);
 
@@ -1761,19 +2255,19 @@ struct MarkdownPreviewView: NSViewRepresentable {
           if (fromCard) {
             const cx = x1 + (x2 - x1) * 0.14;
             const cy = y1 + (y2 - y1) * 0.14 - 5;
-            svgParts.push(`<text x="${cx}" y="${cy}" text-anchor="middle" fill="#9AA2BC" font-family="SF Mono, Menlo, monospace" font-size="10.5">${escapeHtml(fromCard)}</text>`);
+            svgParts.push(`<text x="${cx}" y="${cy}" text-anchor="middle" fill="var(--muted)" font-family="SF Mono, Menlo, monospace" font-size="10.5">${escapeHtml(fromCard)}</text>`);
           }
           if (toCard) {
             const cx = x1 + (x2 - x1) * 0.86;
             const cy = y1 + (y2 - y1) * 0.86 - 5;
-            svgParts.push(`<text x="${cx}" y="${cy}" text-anchor="middle" fill="#9AA2BC" font-family="SF Mono, Menlo, monospace" font-size="10.5">${escapeHtml(toCard)}</text>`);
+            svgParts.push(`<text x="${cx}" y="${cy}" text-anchor="middle" fill="var(--muted)" font-family="SF Mono, Menlo, monospace" font-size="10.5">${escapeHtml(toCard)}</text>`);
           }
           if (e.label) {
             const lx = (x1 + x2) / 2;
             const ly = (y1 + y2) / 2 - 4;
             const pillW = Math.max(40, Math.ceil(measureTextUnits(e.label) * 7.2) + 16);
-            svgParts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="18" rx="9" fill="#1C1E28" stroke="#2F3344" stroke-width="1"/>`);
-            svgParts.push(`<text x="${lx}" y="${ly + 3}" text-anchor="middle" fill="#A9B1D6" font-family="SF Mono, Menlo, monospace" font-size="11">${escapeHtml(e.label)}</text>`);
+            svgParts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="18" rx="9" fill="var(--surface)" stroke="var(--border)" stroke-width="1"/>`);
+            svgParts.push(`<text x="${lx}" y="${ly + 3}" text-anchor="middle" fill="var(--text)" font-family="SF Mono, Menlo, monospace" font-size="11">${escapeHtml(e.label)}</text>`);
           }
         }
 
@@ -1803,15 +2297,15 @@ struct MarkdownPreviewView: NSViewRepresentable {
 
           n.attrs.forEach((attr, idx) => {
             const y = n.headerH + 18 + idx * 20;
-            svgParts.push(`<text x="12" y="${y}" fill="#C8CDD9" font-family="SF Mono, Menlo, monospace" font-size="12">${colorMember(attr)}</text>`);
+            svgParts.push(`<text x="12" y="${y}" fill="var(--text)" font-family="SF Mono, Menlo, monospace" font-size="12">${colorMember(attr)}</text>`);
           });
 
           const div2Y = n.headerH + n.attrH;
-          svgParts.push(`<line x1="0" y1="${div2Y}" x2="${n.w}" y2="${div2Y}" stroke="#2A2E3D" stroke-width="1"/>`);
+          svgParts.push(`<line x1="0" y1="${div2Y}" x2="${n.w}" y2="${div2Y}" stroke="var(--border)" stroke-width="1"/>`);
 
           n.methods.forEach((meth, idx) => {
             const y = div2Y + 18 + idx * 20;
-            svgParts.push(`<text x="12" y="${y}" fill="#B7C5E8" font-family="SF Mono, Menlo, monospace" font-size="12">${colorMember(meth)}</text>`);
+            svgParts.push(`<text x="12" y="${y}" fill="var(--text)" font-family="SF Mono, Menlo, monospace" font-size="12">${colorMember(meth)}</text>`);
           });
 
           svgParts.push(`</g>`);
@@ -1821,15 +2315,327 @@ struct MarkdownPreviewView: NSViewRepresentable {
         return wrapDiagramBox(dialectLabel || "UML CLASS DIAGRAM", svgParts.join(""));
       }
 
+      // ===== Offline TeX -> Native WebKit MathML Core Renderer =====
+      const TEX_SYMBOLS = {
+        alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", varepsilon: "ε",
+        zeta: "ζ", eta: "η", theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ",
+        lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", varpi: "ϖ", rho: "ρ",
+        varrho: "ϱ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ", phi: "ϕ",
+        varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+        Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
+        Sigma: "Σ", Upsilon: "Υ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+        infty: "∞", partial: "∂", nabla: "∇", ell: "ℓ", hbar: "ℏ", emptyset: "∅",
+        varnothing: "∅", forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬",
+        pm: "±", mp: "∓", times: "×", cdot: "⋅", cdots: "⋯", ldots: "…", dots: "…",
+        vdots: "⋮", ddots: "⋱", div: "÷", ast: "∗", star: "⋆", circ: "∘", bullet: "∙",
+        oplus: "⊕", otimes: "⊗", odot: "⊙", wedge: "∧", land: "∧", vee: "∨", lor: "∨",
+        cap: "∩", cup: "∪", sqcup: "⊔", sqcap: "⊓", setminus: "∖",
+        leq: "≤", le: "≤", geq: "≥", ge: "≥", neq: "≠", ne: "≠", approx: "≈",
+        equiv: "≡", sim: "∼", simeq: "≃", cong: "≅", propto: "∝", ll: "≪", gg: "≫",
+        prec: "≺", succ: "≻", preceq: "⪯", succeq: "⪰",
+        in: "∈", notin: "∉", ni: "∋", subset: "⊂", supset: "⊃", subseteq: "⊆",
+        supseteq: "⊇", subsetneq: "⊊", mid: "∣", parallel: "∥", perp: "⊥",
+        to: "→", rightarrow: "→", leftarrow: "←", gets: "←", leftrightarrow: "↔",
+        Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", iff: "⟺", implies: "⟹",
+        mapsto: "↦", longrightarrow: "⟶", hookrightarrow: "↪", uparrow: "↑", downarrow: "↓",
+        sum: "∑", prod: "∏", coprod: "∐", int: "∫", iint: "∬", iiint: "∭", oint: "∮",
+        bigcup: "⋃", bigcap: "⋂", bigoplus: "⨁", bigotimes: "⨂",
+        langle: "⟨", rangle: "⟩", lceil: "⌈", rceil: "⌉", lfloor: "⌊", rfloor: "⌋",
+        Vert: "‖", "|": "‖", "{": "{", "}": "}", "%": "%", "$": "$", "_": "_", "&": "&", "#": "#",
+        quad: "\u2003", qquad: "\u2003\u2003", ",": "\u2009", ";": "\u2005", ":": "\u2005", " ": "\u00A0"
+      };
+      const TEX_BIG_OPS = new Set(["∑", "∏", "∐", "⋃", "⋂", "⨁", "⨂", "lim", "max", "min", "sup", "inf", "argmax", "argmin"]);
+      const TEX_FUNCS = new Set(["sin","cos","tan","cot","sec","csc","arcsin","arccos","arctan","sinh","cosh","tanh","log","ln","lg","exp","lim","max","min","sup","inf","arg","det","dim","ker","deg","gcd","Pr","hom","softmax","argmax","argmin","diag","tr","rank","Var","Cov"]);
+      const TEX_ACCENTS = { hat: "^", widehat: "^", bar: "¯", overline: "¯", vec: "→", overrightarrow: "→", tilde: "~", widetilde: "~", dot: "˙", ddot: "¨", check: "ˇ" };
+      const TEX_BB = { R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ", E: "𝔼", P: "ℙ", F: "𝔽", I: "𝕀", H: "ℍ", S: "𝕊", "1": "𝟙" };
+
+      function texToMathML(rawTex, displayMode) {
+        const src = String(rawTex || "").trim();
+        if (!src) return "";
+        try {
+          const inner = parseTexExpr(src, 0, src.length, displayMode).html;
+          return `<math xmlns="http://www.w3.org/1998/Math/MathML" display="${displayMode ? "block" : "inline"}"><mrow>${inner}</mrow></math>`;
+        } catch (_) {
+          return `<code>${escapeHtml(src)}</code>`;
+        }
+      }
+
+      function readTexGroup(s, pos) {
+        while (pos < s.length && /\s/.test(s[pos])) pos++;
+        if (pos >= s.length) return { content: "", next: pos };
+        if (s[pos] === "{") {
+          let depth = 1, i = pos + 1;
+          while (i < s.length && depth > 0) {
+            if (s[i] === "\\") { i += 2; continue; }
+            if (s[i] === "{") depth++;
+            else if (s[i] === "}") depth--;
+            i++;
+          }
+          return { content: s.slice(pos + 1, Math.max(pos + 1, i - 1)), next: i };
+        }
+        if (s[pos] === "\\") {
+          let i = pos + 1;
+          if (i < s.length && !/[A-Za-z]/.test(s[i])) {
+            return { content: s.slice(pos, i + 1), next: i + 1 };
+          }
+          while (i < s.length && /[A-Za-z]/.test(s[i])) i++;
+          return { content: s.slice(pos, i), next: i };
+        }
+        return { content: s[pos], next: pos + 1 };
+      }
+
+      function parseTexAtom(s, pos, displayMode) {
+        while (pos < s.length && /\s/.test(s[pos])) pos++;
+        if (pos >= s.length) return { html: "", rawOp: "", next: pos };
+        const ch = s[pos];
+        if (ch === "{") {
+          const g = readTexGroup(s, pos);
+          const inner = parseTexExpr(g.content, 0, g.content.length, displayMode).html;
+          return { html: `<mrow>${inner}</mrow>`, rawOp: "", next: g.next };
+        }
+        if (ch === "\\") {
+          let i = pos + 1;
+          if (i >= s.length) return { html: "", rawOp: "", next: i };
+          if (!/[A-Za-z]/.test(s[i])) {
+            const sym = s[i];
+            const mapped = TEX_SYMBOLS[sym] || sym;
+            return { html: `<mo>${escapeHtml(mapped)}</mo>`, rawOp: mapped, next: i + 1 };
+          }
+          while (i < s.length && /[A-Za-z]/.test(s[i])) i++;
+          const cmd = s.slice(pos + 1, i);
+          if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac" || cmd === "cfrac") {
+            const num = readTexGroup(s, i);
+            const den = readTexGroup(s, num.next);
+            return {
+              html: `<mfrac><mrow>${parseTexExpr(num.content, 0, num.content.length, displayMode).html}</mrow><mrow>${parseTexExpr(den.content, 0, den.content.length, displayMode).html}</mrow></mfrac>`,
+              rawOp: "",
+              next: den.next
+            };
+          }
+          if (cmd === "binom") {
+            const topG = readTexGroup(s, i);
+            const botG = readTexGroup(s, topG.next);
+            return {
+              html: `<mrow><mo>(</mo><mfrac linethickness="0"><mrow>${parseTexExpr(topG.content, 0, topG.content.length, displayMode).html}</mrow><mrow>${parseTexExpr(botG.content, 0, botG.content.length, displayMode).html}</mrow></mfrac><mo>)</mo></mrow>`,
+              rawOp: "",
+              next: botG.next
+            };
+          }
+          if (cmd === "sqrt") {
+            let cur = i;
+            while (cur < s.length && /\s/.test(s[cur])) cur++;
+            if (s[cur] === "[") {
+              const closeIdx = s.indexOf("]", cur + 1);
+              if (closeIdx !== -1) {
+                const deg = s.slice(cur + 1, closeIdx);
+                const body = readTexGroup(s, closeIdx + 1);
+                return {
+                  html: `<mroot><mrow>${parseTexExpr(body.content, 0, body.content.length, displayMode).html}</mrow><mrow>${parseTexExpr(deg, 0, deg.length, false).html}</mrow></mroot>`,
+                  rawOp: "",
+                  next: body.next
+                };
+              }
+            }
+            const body = readTexGroup(s, cur);
+            return {
+              html: `<msqrt><mrow>${parseTexExpr(body.content, 0, body.content.length, displayMode).html}</mrow></msqrt>`,
+              rawOp: "",
+              next: body.next
+            };
+          }
+          if (cmd === "text" || cmd === "textrm" || cmd === "textit" || cmd === "textbf" || cmd === "mbox") {
+            const g = readTexGroup(s, i);
+            return { html: `<mtext>${escapeHtml(g.content)}</mtext>`, rawOp: g.content.trim(), next: g.next };
+          }
+          if (cmd === "mathrm" || cmd === "operatorname") {
+            const g = readTexGroup(s, i);
+            return { html: `<mi mathvariant="normal">${escapeHtml(g.content)}</mi>`, rawOp: g.content.trim(), next: g.next };
+          }
+          if (cmd === "mathbf" || cmd === "boldsymbol" || cmd === "bm") {
+            const g = readTexGroup(s, i);
+            return { html: `<mrow style="font-weight:700">${parseTexExpr(g.content, 0, g.content.length, displayMode).html}</mrow>`, rawOp: "", next: g.next };
+          }
+          if (cmd === "mathbb") {
+            const g = readTexGroup(s, i);
+            const chKey = g.content.trim();
+            return { html: `<mi>${escapeHtml(TEX_BB[chKey] || chKey)}</mi>`, rawOp: "", next: g.next };
+          }
+          if (cmd === "mathcal" || cmd === "mathscr" || cmd === "mathfrak" || cmd === "mathsf" || cmd === "mathtt") {
+            const g = readTexGroup(s, i);
+            return { html: `<mi>${escapeHtml(g.content.trim())}</mi>`, rawOp: "", next: g.next };
+          }
+          if (TEX_ACCENTS[cmd]) {
+            const g = readTexGroup(s, i);
+            return {
+              html: `<mover accent="true"><mrow>${parseTexExpr(g.content, 0, g.content.length, displayMode).html}</mrow><mo>${escapeHtml(TEX_ACCENTS[cmd])}</mo></mover>`,
+              rawOp: "",
+              next: g.next
+            };
+          }
+          if (cmd === "left" || cmd === "right") {
+            let cur = i;
+            while (cur < s.length && /\s/.test(s[cur])) cur++;
+            let delim = "";
+            if (s[cur] === "\\") {
+              const g = readTexGroup(s, cur);
+              const dCmd = g.content.replace(/^\\/, "");
+              delim = TEX_SYMBOLS[dCmd] || dCmd;
+              cur = g.next;
+            } else if (cur < s.length) {
+              delim = s[cur] === "." ? "" : s[cur];
+              cur++;
+            }
+            return { html: delim ? `<mo stretchy="true">${escapeHtml(delim)}</mo>` : "", rawOp: "", next: cur };
+          }
+          if (cmd === "begin") {
+            const envG = readTexGroup(s, i);
+            const env = envG.content.trim();
+            const endToken = `\\end{${env}}`;
+            const endIdx = s.indexOf(endToken, envG.next);
+            if (endIdx !== -1) {
+              const body = s.slice(envG.next, endIdx);
+              const rows = body.split(/\\\\/).map(r => r.trim()).filter(Boolean);
+              const trs = rows.map(row => {
+                const cols = row.split("&").map(c => `<mtd><mrow>${parseTexExpr(c.trim(), 0, c.trim().length, displayMode).html}</mrow></mtd>`).join("");
+                return `<mtr>${cols}</mtr>`;
+              }).join("");
+              const table = `<mtable>${trs}</mtable>`;
+              let wrapped = table;
+              if (env === "pmatrix") wrapped = `<mrow><mo>(</mo>${table}<mo>)</mo></mrow>`;
+              else if (env === "bmatrix") wrapped = `<mrow><mo>[</mo>${table}<mo>]</mo></mrow>`;
+              else if (env === "Bmatrix") wrapped = `<mrow><mo>{</mo>${table}<mo>}</mo></mrow>`;
+              else if (env === "vmatrix") wrapped = `<mrow><mo>|</mo>${table}<mo>|</mo></mrow>`;
+              else if (env === "Vmatrix") wrapped = `<mrow><mo>‖</mo>${table}<mo>‖</mo></mrow>`;
+              else if (env === "cases") wrapped = `<mrow><mo stretchy="true">{</mo>${table}</mrow>`;
+              return { html: wrapped, rawOp: "", next: endIdx + endToken.length };
+            }
+          }
+          if (TEX_FUNCS.has(cmd)) {
+            return { html: `<mi mathvariant="normal">${escapeHtml(cmd)}</mi>`, rawOp: cmd, next: i };
+          }
+          if (TEX_SYMBOLS[cmd]) {
+            const sym = TEX_SYMBOLS[cmd];
+            const isOp = /^[∑∏∐∫∬∭∮⋃⋂⨁⨂±∓×⋅÷∗⋆∘∙⊕⊗⊙∧∨∩∪∖≤≥≠≈≡∼≃≅∝≪≫≺≻⪯⪰∈∉∋⊂⊃⊆⊇⊊∣∥⊥→←↔⇒⇐⇔⟺⟹↦⟶↪↑↓⟨⟩⌈⌉⌊⌋‖]$/.test(sym);
+            return { html: isOp ? `<mo>${escapeHtml(sym)}</mo>` : `<mi>${escapeHtml(sym)}</mi>`, rawOp: sym, next: i };
+          }
+          return { html: `<mi>${escapeHtml(cmd)}</mi>`, rawOp: cmd, next: i };
+        }
+        if (/[0-9]/.test(ch)) {
+          let i = pos + 1;
+          while (i < s.length && /[0-9.]/.test(s[i])) i++;
+          return { html: `<mn>${escapeHtml(s.slice(pos, i))}</mn>`, rawOp: "", next: i };
+        }
+        if (/[A-Za-z]/.test(ch)) {
+          return { html: `<mi>${escapeHtml(ch)}</mi>`, rawOp: "", next: pos + 1 };
+        }
+        if (ch === "'") {
+          return { html: `<mo>′</mo>`, rawOp: "", next: pos + 1 };
+        }
+        return { html: `<mo>${escapeHtml(ch)}</mo>`, rawOp: ch, next: pos + 1 };
+      }
+
+      function parseTexExpr(s, start, end, displayMode) {
+        let pos = start;
+        const out = [];
+        while (pos < end) {
+          while (pos < end && /\s/.test(s[pos])) pos++;
+          if (pos >= end) break;
+          if (s[pos] === "}" || s[pos] === "&") { pos++; continue; }
+          const atom = parseTexAtom(s, pos, displayMode);
+          if (atom.next <= pos) { pos++; continue; }
+          pos = atom.next;
+          let subHtml = null, supHtml = null;
+          while (pos < end) {
+            while (pos < end && /\s/.test(s[pos])) pos++;
+            if (s[pos] === "_" && subHtml === null) {
+              const g = parseTexAtom(s, pos + 1, false);
+              subHtml = g.html;
+              pos = g.next;
+            } else if (s[pos] === "^" && supHtml === null) {
+              const g = parseTexAtom(s, pos + 1, false);
+              supHtml = g.html;
+              pos = g.next;
+            } else {
+              break;
+            }
+          }
+          const useUnderOver = displayMode && TEX_BIG_OPS.has(atom.rawOp);
+          if (subHtml !== null && supHtml !== null) {
+            out.push(useUnderOver
+              ? `<munderover>${atom.html}<mrow>${subHtml}</mrow><mrow>${supHtml}</mrow></munderover>`
+              : `<msubsup>${atom.html}<mrow>${subHtml}</mrow><mrow>${supHtml}</mrow></msubsup>`);
+          } else if (subHtml !== null) {
+            out.push(useUnderOver
+              ? `<munder>${atom.html}<mrow>${subHtml}</mrow></munder>`
+              : `<msub>${atom.html}<mrow>${subHtml}</mrow></msub>`);
+          } else if (supHtml !== null) {
+            out.push(useUnderOver
+              ? `<mover>${atom.html}<mrow>${supHtml}</mrow></mover>`
+              : `<msup>${atom.html}<mrow>${supHtml}</mrow></msup>`);
+          } else {
+            out.push(atom.html);
+          }
+        }
+        return { html: out.join(""), next: pos };
+      }
+
+      let _activeFootnotes = new Map();
+      let _referencedFootnoteOrder = [];
+
+      function registerFootnoteRef(rawId) {
+        const id = String(rawId || "").trim();
+        if (!id) return null;
+        let idx = _referencedFootnoteOrder.indexOf(id);
+        if (idx === -1) {
+          _referencedFootnoteOrder.push(id);
+          idx = _referencedFootnoteOrder.length - 1;
+        }
+        return { id, num: idx + 1 };
+      }
+
+      function slugifyHeading(raw) {
+        return String(raw || "")
+          .replace(/`[^`]*`/g, m => m.slice(1, -1))
+          .replace(/[*_~=\[\]()]/g, "")
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, "-")
+          .replace(/[^\w\u4e00-\u9fff-]/g, "");
+      }
+
       function parseInline(text) {
-        let s = escapeHtml(text);
         const codeSpans = [];
-        s = s.replace(/`([^`]+)`/g, (_, inner) => {
+        const mathSpans = [];
+        let raw = String(text || "");
+
+        // 1. Protect inline code spans before HTML escaping
+        raw = raw.replace(/`([^`]+)`/g, (_, inner) => {
           const id = codeSpans.length;
-          codeSpans.push(`<code>${inner}</code>`);
+          codeSpans.push(`<code>${escapeHtml(inner)}</code>`);
           return `\u0001CODE${id}\u0001`;
         });
-        s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2" />');
+
+        // 2. Protect inline math \( ... \) and $ ... $ (strict non-space boundary avoids currency like "$100 and $200")
+        raw = raw.replace(/\\\((.+?)\\\)/g, (_, tex) => {
+          const id = mathSpans.length;
+          mathSpans.push(`<span class="math-inline">${texToMathML(tex, false)}</span>`);
+          return `\u0001MATH${id}\u0001`;
+        });
+        raw = raw.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$(?![0-9])/g, (full, tex) => {
+          if (/^\d+(?:[.,]\d+)*$/.test(tex)) return full;
+          const id = mathSpans.length;
+          mathSpans.push(`<span class="math-inline">${texToMathML(tex, false)}</span>`);
+          return `\u0001MATH${id}\u0001`;
+        });
+
+        let s = escapeHtml(raw);
+        s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img class="md-zoomable-img" alt="$1" src="$2" onclick="window.openImageLightbox(this)" />');
+        s = s.replace(/\[\^([^\]]+)\]/g, (_, fnId) => {
+          const info = registerFootnoteRef(fnId);
+          if (!info) return `[^${fnId}]`;
+          const safeId = info.id.replace(/[^A-Za-z0-9_-]/g, "_");
+          return `<sup class="footnote-ref"><a id="fnref-${safeId}" href="#fn-${safeId}">[${info.num}]</a></sup>`;
+        });
         s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
         s = s.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
         s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -1837,6 +2643,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
         s = s.replace(/(^|\s)_([^_]+)_(?=\s|$|[.,!?;:])/g, '$1<em>$2</em>');
         s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+        s = s.replace(/==([^=\n]+)==/g, '<mark class="md-highlight">$1</mark>');
+        s = s.replace(/\u0001MATH(\d+)\u0001/g, (_, idx) => mathSpans[Number(idx)]);
         s = s.replace(/\u0001CODE(\d+)\u0001/g, (_, idx) => codeSpans[Number(idx)]);
         return s;
       }
@@ -2284,134 +3092,464 @@ struct MarkdownPreviewView: NSViewRepresentable {
         return wrapDiagramBox(badgeLabel || "PLANTUML ACTIVITY", svg.join(""));
       }
 
-      function renderMarkdown(md) {
-        if (!md.trim()) {
-          return `<div class="empty-hint">空白文档 — 开始输入 Markdown 或拖入任意文件</div>`;
+      const ALERT_META = {
+        note: {
+          label: "Note",
+          svg: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>'
+        },
+        tip: {
+          label: "Tip",
+          svg: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.5c-2.363 0-4 1.69-4 3.75 0 .984.424 1.625.984 2.304l.214.253c.223.264.47.556.673.848.284.411.537.896.621 1.49a.75.75 0 0 1-1.484.211c-.04-.282-.163-.547-.37-.847a8.456 8.456 0 0 0-.542-.68c-.084-.1-.173-.205-.268-.32C3.201 7.75 2.5 6.766 2.5 5.25 2.5 2.31 4.863 0 8 0s5.5 2.31 5.5 5.25c0 1.516-.701 2.5-1.328 3.259-.095.115-.184.22-.268.319-.207.245-.383.453-.541.681-.208.3-.33.565-.37.847a.751.751 0 0 1-1.485-.212c.084-.593.337-1.078.621-1.489.203-.292.45-.584.673-.848.075-.088.147-.173.213-.253.561-.679.985-1.32.985-2.304 0-2.06-1.637-3.75-4-3.75ZM5.75 12h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5ZM6 15.25a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1-.75-.75Z"/></svg>'
+        },
+        important: {
+          label: "Important",
+          svg: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M0 1.75C0 .784.784 0 1.75 0h12.5C15.216 0 16 .784 16 1.75v9.5A1.75 1.75 0 0 1 14.25 13H8.06l-2.573 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25Zm1.75-.25a.25.25 0 0 0-.25.25v9.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-9.5a.25.25 0 0 0-.25-.25Zm7 2.25v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"/></svg>'
+        },
+        warning: {
+          label: "Warning",
+          svg: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"/></svg>'
+        },
+        caution: {
+          label: "Caution",
+          svg: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>'
         }
-        const lines = md.replace(/\r\n/g, "\n").split("\n");
+      };
+
+      function lineIndentCols(str) {
+        let cols = 0;
+        for (let i = 0; i < str.length; i++) {
+          if (str[i] === " ") cols += 1;
+          else if (str[i] === "\t") cols += 4;
+          else break;
+        }
+        return cols;
+      }
+
+      function renderNestedList(listLines) {
+        const parsed = [];
+        for (const obj of listLines) {
+          const m = obj.text.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+          if (m) {
+            parsed.push({
+              indent: lineIndentCols(m[1]),
+              ordered: /\d+\./.test(m[2]),
+              bodyLines: [m[3]],
+              startLine: obj.lineNo,
+              endLine: obj.lineNo
+            });
+          } else if (parsed.length > 0) {
+            parsed[parsed.length - 1].bodyLines.push(obj.text.trim());
+            parsed[parsed.length - 1].endLine = obj.lineNo;
+          }
+        }
+        if (parsed.length === 0) return "";
+
+        function buildLevel(idx, minIndent) {
+          if (idx >= parsed.length) return { html: "", next: idx };
+          const firstOrdered = parsed[idx].ordered;
+          const tag = firstOrdered ? "ol" : "ul";
+          const startLine = parsed[idx].startLine;
+          let endLine = parsed[idx].endLine;
+          const itemsHtml = [];
+          let cur = idx;
+
+          while (cur < parsed.length) {
+            const item = parsed[cur];
+            if (item.indent < minIndent) break;
+            if (item.indent > minIndent && itemsHtml.length === 0) {
+              minIndent = item.indent;
+            }
+            if (item.indent > minIndent) {
+              const sub = buildLevel(cur, item.indent);
+              if (itemsHtml.length > 0) {
+                itemsHtml[itemsHtml.length - 1] = itemsHtml[itemsHtml.length - 1].replace(/<\/li>$/, sub.html + "</li>");
+              }
+              cur = sub.next;
+              if (cur > idx) endLine = parsed[cur - 1].endLine;
+              continue;
+            }
+            const rawText = item.bodyLines.join("<br />");
+            const taskMatch = rawText.match(/^\[( |x|X)\]\s+(.*)$/s);
+            let itemEndLine = item.endLine;
+            let nestedHtml = "";
+            let nextIdx = cur + 1;
+            if (nextIdx < parsed.length && parsed[nextIdx].indent > item.indent) {
+              const sub = buildLevel(nextIdx, parsed[nextIdx].indent);
+              nestedHtml = sub.html;
+              nextIdx = sub.next;
+              if (nextIdx > cur + 1) itemEndLine = parsed[nextIdx - 1].endLine;
+            }
+            endLine = Math.max(endLine, itemEndLine);
+            if (taskMatch) {
+              const checked = taskMatch[1].toLowerCase() === "x" ? "checked" : "";
+              itemsHtml.push(`<li class="task-item" data-start-line="${item.startLine}" data-end-line="${itemEndLine}"><input type="checkbox" ${checked} /><div><span>${parseInline(taskMatch[2])}</span>${nestedHtml}</div></li>`);
+            } else {
+              itemsHtml.push(`<li data-start-line="${item.startLine}" data-end-line="${itemEndLine}">${parseInline(rawText)}${nestedHtml}</li>`);
+            }
+            cur = nextIdx;
+          }
+          return {
+            html: `<${tag} data-start-line="${startLine}" data-end-line="${endLine}">${itemsHtml.join("")}</${tag}>`,
+            next: cur
+          };
+        }
+
+        const out = [];
+        let cursor = 0;
+        const baseIndent = parsed[0].indent;
+        while (cursor < parsed.length) {
+          const built = buildLevel(cursor, Math.min(baseIndent, parsed[cursor].indent));
+          out.push(built.html);
+          if (built.next <= cursor) break;
+          cursor = built.next;
+        }
+        return out.join("\n");
+      }
+
+      function renderFrontmatterHTML(fmLines, startLine, endLine) {
+        const entries = [];
+        let curKey = null;
+        let curList = null;
+
+        for (const raw of fmLines) {
+          const listItem = raw.match(/^\s*-\s+(.+)$/);
+          if (listItem && curKey) {
+            if (!curList) curList = [];
+            curList.push(listItem[1].trim().replace(/^['"]|['"]$/g, ""));
+            continue;
+          }
+          if (curKey && curList) {
+            entries.push({ key: curKey, list: curList });
+            curKey = null;
+            curList = null;
+          }
+          const kv = raw.match(/^([A-Za-z0-9_\u4e00-\u9fff.-]+)\s*:\s*(.*)$/);
+          if (kv) {
+            const key = kv[1].trim();
+            const val = kv[2].trim();
+            if (!val) {
+              curKey = key;
+              curList = [];
+            } else if (/^\[.*\]$/.test(val)) {
+              const arr = val.slice(1, -1).split(",").map(x => x.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean);
+              entries.push({ key, list: arr });
+            } else {
+              entries.push({ key, value: val.replace(/^['"]|['"]$/g, "") });
+            }
+          }
+        }
+        if (curKey && curList) {
+          entries.push({ key: curKey, list: curList });
+        }
+        if (entries.length === 0) return "";
+
+        const rows = entries.map(e => {
+          const valHtml = e.list
+            ? e.list.map(t => `<span class="fm-tag">${escapeHtml(t)}</span>`).join("")
+            : escapeHtml(e.value || "");
+          return `<div class="fm-key">${escapeHtml(e.key)}</div><div class="fm-val">${valHtml}</div>`;
+        }).join("");
+
+        return `<details class="frontmatter-card" open data-start-line="${startLine}" data-end-line="${endLine}">
+          <summary>文档元数据 (${entries.length})</summary>
+          <div class="frontmatter-grid">${rows}</div>
+        </details>`;
+      }
+
+      function renderMarkdownBlocks(lineObjs, isTopLevel) {
         let html = [];
         let i = 0;
 
-        while (i < lines.length) {
-          const line = lines[i];
+        if (isTopLevel && lineObjs.length >= 3 && lineObjs[0].text.trim() === "---") {
+          let closeIdx = -1;
+          let hasKV = false;
+          for (let k = 1; k < Math.min(lineObjs.length, 65); k++) {
+            const t = lineObjs[k].text.trim();
+            if (t === "---" || t === "...") { closeIdx = k; break; }
+            if (/^[A-Za-z0-9_\u4e00-\u9fff.-]+\s*:/.test(t)) hasKV = true;
+          }
+          if (closeIdx > 1 && hasKV) {
+            const fmCard = renderFrontmatterHTML(
+              lineObjs.slice(1, closeIdx).map(o => o.text),
+              lineObjs[0].lineNo,
+              lineObjs[closeIdx].lineNo
+            );
+            if (fmCard) html.push(fmCard);
+            i = closeIdx + 1;
+          }
+        }
+
+        while (i < lineObjs.length) {
+          const curObj = lineObjs[i];
+          const line = curObj.text;
 
           if (/^\s*$/.test(line)) {
             i++;
             continue;
           }
 
+          // Fenced code blocks & diagrams
           const fenceMatch = line.match(/^(`{3,}|~{3,})([^\s`~]*)\s*$/);
           if (fenceMatch) {
+            const startLine = curObj.lineNo;
             const fenceChar = fenceMatch[1][0];
             const fenceLen = fenceMatch[1].length;
             const closeRe = new RegExp(`^${fenceChar === "~" ? "~" : "`"}{${fenceLen},}\\s*$`);
             const lang = fenceMatch[2] || "";
             const codeLines = [];
+            let endLine = startLine;
             i++;
-            while (i < lines.length && !closeRe.test(lines[i])) {
-              codeLines.push(lines[i]);
+            while (i < lineObjs.length && !closeRe.test(lineObjs[i].text)) {
+              codeLines.push(lineObjs[i].text);
+              endLine = lineObjs[i].lineNo;
               i++;
             }
-            if (i < lines.length) i++;
+            if (i < lineObjs.length) {
+              endLine = lineObjs[i].lineNo;
+              i++;
+            }
             const rawBlock = codeLines.join("\n");
+            if (lang.toLowerCase() === "math" || lang.toLowerCase() === "latex") {
+              html.push(`<div class="math-block" data-start-line="${startLine}" data-end-line="${endLine}">${texToMathML(rawBlock, true)}</div>`);
+              continue;
+            }
             const diagram = detectDiagramKind(lang, rawBlock);
             if (diagram) {
-              html.push(renderAnyDiagram(diagram, rawBlock));
+              const diagHtml = renderAnyDiagram(diagram, rawBlock).replace(
+                /^<div class="uml-box"/,
+                `<div class="uml-box" data-start-line="${startLine}" data-end-line="${endLine}"`
+              );
+              html.push(diagHtml);
             } else {
               const badge = lang ? `<span class="lang-badge">${escapeHtml(lang)}</span>` : "";
               const highlighted = highlightCode(rawBlock, lang);
-              html.push(`<pre>${badge}<button class="code-copy-btn" title="复制代码" onclick="window.copyCodeBlock(this)">复制</button><code>${highlighted}</code></pre>`);
+              html.push(`<pre data-start-line="${startLine}" data-end-line="${endLine}">${badge}<button class="code-copy-btn" title="复制代码" onclick="window.copyCodeBlock(this)">复制</button><code>${highlighted}</code></pre>`);
             }
             continue;
           }
 
+          // Display Math $$ ... $$ or \[ ... \]
+          const singleMath = line.match(/^\s*\$\$(.+)\$\$\s*$/) || line.match(/^\s*\\\[(.+)\\\]\s*$/);
+          if (singleMath) {
+            html.push(`<div class="math-block" data-start-line="${curObj.lineNo}" data-end-line="${curObj.lineNo}">${texToMathML(singleMath[1], true)}</div>`);
+            i++;
+            continue;
+          }
+          if (/^\s*(\$\$|\\\[)\s*$/.test(line)) {
+            const isBracket = line.includes("\\[");
+            const closeRe = isBracket ? /^\s*\\\]\s*$/ : /^\s*\$\$\s*$/;
+            const startLine = curObj.lineNo;
+            let endLine = startLine;
+            const mathLines = [];
+            i++;
+            while (i < lineObjs.length && !closeRe.test(lineObjs[i].text)) {
+              mathLines.push(lineObjs[i].text);
+              endLine = lineObjs[i].lineNo;
+              i++;
+            }
+            if (i < lineObjs.length) {
+              endLine = lineObjs[i].lineNo;
+              i++;
+            }
+            html.push(`<div class="math-block" data-start-line="${startLine}" data-end-line="${endLine}">${texToMathML(mathLines.join("\n"), true)}</div>`);
+            continue;
+          }
+
+          // Headings
           const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
           if (hMatch) {
             const level = hMatch[1].length;
-            html.push(`<h${level}>${parseInline(hMatch[2].trim())}</h${level}>`);
+            const cleanText = hMatch[2].trim().replace(/\s+#+\s*$/, "");
+            const slug = slugifyHeading(cleanText);
+            const idAttr = slug ? ` id="${escapeHtml(slug)}"` : "";
+            html.push(`<h${level}${idAttr} data-start-line="${curObj.lineNo}" data-end-line="${curObj.lineNo}">${parseInline(cleanText)}</h${level}>`);
             i++;
             continue;
           }
 
+          // Horizontal rule
           if (/^(\*{3,}|-{3,}|_{3,})\s*$/.test(line.trim())) {
-            html.push("<hr />");
+            html.push(`<hr data-start-line="${curObj.lineNo}" data-end-line="${curObj.lineNo}" />`);
             i++;
             continue;
           }
 
+          // Blockquotes & GitHub Alerts
           if (/^\s*>\s?/.test(line)) {
-            const qLines = [];
-            while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-              qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+            const startLine = curObj.lineNo;
+            let endLine = startLine;
+            const qObjs = [];
+            while (i < lineObjs.length && /^\s*>\s?/.test(lineObjs[i].text)) {
+              endLine = lineObjs[i].lineNo;
+              qObjs.push({
+                text: lineObjs[i].text.replace(/^\s*>\s?/, ""),
+                lineNo: lineObjs[i].lineNo
+              });
               i++;
             }
-            html.push(`<blockquote>${renderMarkdown(qLines.join("\n"))}</blockquote>`);
+            const alertMatch = qObjs.length > 0 ? qObjs[0].text.match(/^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i) : null;
+            if (alertMatch) {
+              const kind = alertMatch[1].toLowerCase();
+              const meta = ALERT_META[kind] || ALERT_META.note;
+              const customTitle = (alertMatch[2] || "").trim();
+              const bodyObjs = qObjs.slice(1);
+              const bodyHtml = bodyObjs.length > 0 ? renderMarkdownBlocks(bodyObjs, false) : "";
+              html.push(`<div class="md-alert md-alert-${kind}" data-start-line="${startLine}" data-end-line="${endLine}">
+                <div class="md-alert-title">${meta.svg}<span>${escapeHtml(customTitle || meta.label)}</span></div>
+                <div class="md-alert-body">${bodyHtml}</div>
+              </div>`);
+            } else {
+              html.push(`<blockquote data-start-line="${startLine}" data-end-line="${endLine}">${renderMarkdownBlocks(qObjs, false)}</blockquote>`);
+            }
             continue;
           }
 
-          if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
+          // Tables with alignment
+          if (line.includes("|") && i + 1 < lineObjs.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lineObjs[i + 1].text)) {
+            const startLine = curObj.lineNo;
+            let endLine = lineObjs[i + 1].lineNo;
             const splitRow = r => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
             const headers = splitRow(line);
+            const aligns = splitRow(lineObjs[i + 1].text).map(cell => {
+              const left = cell.startsWith(":");
+              const right = cell.endsWith(":");
+              if (left && right) return "center";
+              if (right) return "right";
+              return "left";
+            });
             i += 2;
             const rows = [];
-            while (i < lines.length && lines[i].includes("|") && !/^\s*$/.test(lines[i])) {
-              rows.push(splitRow(lines[i]));
+            while (i < lineObjs.length && lineObjs[i].text.includes("|") && !/^\s*$/.test(lineObjs[i].text)) {
+              endLine = lineObjs[i].lineNo;
+              rows.push({ cells: splitRow(lineObjs[i].text), lineNo: lineObjs[i].lineNo });
               i++;
             }
-            let tbl = "<table><thead><tr>" + headers.map(h => `<th>${parseInline(h)}</th>`).join("") + "</tr></thead><tbody>";
+            const alignAttr = idx => aligns[idx] && aligns[idx] !== "left" ? ` style="text-align:${aligns[idx]}"` : "";
+            let tbl = `<table data-start-line="${startLine}" data-end-line="${endLine}"><thead><tr>` +
+              headers.map((h, idx) => `<th${alignAttr(idx)}>${parseInline(h)}</th>`).join("") +
+              "</tr></thead><tbody>";
             for (const row of rows) {
-              tbl += "<tr>" + headers.map((_, idx) => `<td>${parseInline(row[idx] || "")}</td>`).join("") + "</tr>";
+              tbl += `<tr data-start-line="${row.lineNo}" data-end-line="${row.lineNo}">` +
+                headers.map((_, idx) => `<td${alignAttr(idx)}>${parseInline(row.cells[idx] || "")}</td>`).join("") +
+                "</tr>";
             }
             tbl += "</tbody></table>";
             html.push(tbl);
             continue;
           }
 
-          if (/^\s*[-*+]\s+/.test(line)) {
-            const items = [];
-            while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-              const rawItem = lines[i].replace(/^\s*[-*+]\s+/, "");
-              const taskMatch = rawItem.match(/^\[( |x|X)\]\s+(.*)$/);
-              if (taskMatch) {
-                const checked = taskMatch[1].toLowerCase() === "x" ? "checked" : "";
-                items.push(`<li class="task-item"><input type="checkbox" ${checked} /><span>${parseInline(taskMatch[2])}</span></li>`);
+          // Multi-level nested lists (ul / ol / task items)
+          if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
+            const listLines = [];
+            while (i < lineObjs.length) {
+              const t = lineObjs[i].text;
+              if (/^\s*([-*+]|\d+\.)\s+/.test(t)) {
+                listLines.push(lineObjs[i]);
+                i++;
+              } else if (!/^\s*$/.test(t) && /^\s{2,}\S/.test(t) && !/^(`{3,}|~{3,})/.test(t.trim())) {
+                listLines.push(lineObjs[i]);
+                i++;
               } else {
-                items.push(`<li>${parseInline(rawItem)}</li>`);
+                break;
               }
-              i++;
             }
-            html.push(`<ul>${items.join("")}</ul>`);
+            html.push(renderNestedList(listLines));
             continue;
           }
 
-          if (/^\s*\d+\.\s+/.test(line)) {
-            const items = [];
-            while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-              const rawItem = lines[i].replace(/^\s*\d+\.\s+/, "");
-              items.push(`<li>${parseInline(rawItem)}</li>`);
-              i++;
-            }
-            html.push(`<ol>${items.join("")}</ol>`);
-            continue;
-          }
-
+          // Paragraphs
+          const startLine = curObj.lineNo;
+          let endLine = startLine;
           const pLines = [];
           while (
-            i < lines.length &&
-            !/^\s*$/.test(lines[i]) &&
-            !/^(`{3,}|~{3,})/.test(lines[i]) &&
-            !/^#{1,6}\s+/.test(lines[i]) &&
-            !/^\s*>\s?/.test(lines[i]) &&
-            !/^\s*[-*+]\s+/.test(lines[i]) &&
-            !/^\s*\d+\.\s+/.test(lines[i])
+            i < lineObjs.length &&
+            !/^\s*$/.test(lineObjs[i].text) &&
+            !/^(`{3,}|~{3,})/.test(lineObjs[i].text) &&
+            !/^\s*(\$\$|\\\[)/.test(lineObjs[i].text) &&
+            !/^#{1,6}\s+/.test(lineObjs[i].text) &&
+            !/^(\*{3,}|-{3,}|_{3,})\s*$/.test(lineObjs[i].text.trim()) &&
+            !/^\s*>\s?/.test(lineObjs[i].text) &&
+            !/^\s*([-*+]|\d+\.)\s+/.test(lineObjs[i].text)
           ) {
-            pLines.push(lines[i]);
+            endLine = lineObjs[i].lineNo;
+            pLines.push(lineObjs[i].text);
             i++;
           }
-          html.push(`<p>${parseInline(pLines.join("<br />"))}</p>`);
+          if (pLines.length > 0) {
+            html.push(`<p data-start-line="${startLine}" data-end-line="${endLine}">${parseInline(pLines.join("<br />"))}</p>`);
+          } else {
+            i++;
+          }
         }
 
         return html.join("\n");
+      }
+
+      function renderMarkdown(md) {
+        if (!md.trim()) {
+          return `<div class="empty-hint">空白文档 — 开始输入 Markdown 或拖入任意文件</div>`;
+        }
+        _activeFootnotes = new Map();
+        _referencedFootnoteOrder = [];
+
+        const rawLines = md.replace(/\r\n/g, "\n").split("\n");
+        const mainLineObjs = [];
+        let inFence = false;
+        let fenceRe = null;
+
+        for (let idx = 0; idx < rawLines.length; idx++) {
+          const line = rawLines[idx];
+          const lineNo = idx + 1;
+          const fm = line.match(/^(`{3,}|~{3,})/);
+          if (fm) {
+            if (!inFence) {
+              inFence = true;
+              fenceRe = new RegExp(`^${fm[1][0] === "~" ? "~" : "`"}{${fm[1].length},}\\s*$`);
+            } else if (fenceRe && fenceRe.test(line)) {
+              inFence = false;
+              fenceRe = null;
+            }
+            mainLineObjs.push({ text: line, lineNo });
+            continue;
+          }
+          if (!inFence) {
+            const fnDef = line.match(/^\[\^([^\]]+)\]:\s*(.*)$/);
+            if (fnDef) {
+              const fnId = fnDef[1].trim();
+              const parts = [fnDef[2]];
+              let endL = lineNo;
+              while (idx + 1 < rawLines.length && (/^\s{2,}\S/.test(rawLines[idx + 1]) || /^\t\S/.test(rawLines[idx + 1]))) {
+                idx++;
+                endL = idx + 1;
+                parts.push(rawLines[idx].trim());
+              }
+              _activeFootnotes.set(fnId, { text: parts.join(" "), startLine: lineNo, endLine: endL });
+              continue;
+            }
+          }
+          mainLineObjs.push({ text: line, lineNo });
+        }
+
+        let bodyHtml = renderMarkdownBlocks(mainLineObjs, true);
+
+        // Append footnotes section if any were referenced or defined
+        const allFnIds = [..._referencedFootnoteOrder];
+        for (const k of _activeFootnotes.keys()) {
+          if (!allFnIds.includes(k)) allFnIds.push(k);
+        }
+        if (allFnIds.length > 0 && _activeFootnotes.size > 0) {
+          const fnItems = allFnIds.map(id => {
+            const def = _activeFootnotes.get(id);
+            const safeId = id.replace(/[^A-Za-z0-9_-]/g, "_");
+            const content = def ? parseInline(def.text) : escapeHtml(id);
+            const sLine = def ? def.startLine : 1;
+            const eLine = def ? def.endLine : sLine;
+            return `<li id="fn-${safeId}" data-start-line="${sLine}" data-end-line="${eLine}">${content}<a class="footnote-backref" href="#fnref-${safeId}" title="返回正文">↩</a></li>`;
+          }).join("");
+          bodyHtml += `\n<section class="footnotes-section"><hr /><ol>${fnItems}</ol></section>`;
+        }
+
+        return bodyHtml;
       }
 
       function renderJSONValueHTML(val) {
@@ -2652,7 +3790,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         const lines = highlighted.replace(/\r\n/g, "\n").split("\n");
         return lines.map((lineHtml, idx) => {
           const cls = pairLines.has(idx) ? "code-line code-has-pair" : "code-line";
-          return `<div class="${cls}" data-line="${idx}" onclick="window.selectCodePair(event, this)"><span class="line-num">${idx + 1}</span><span class="line-code">${lineHtml || " "}</span></div>`;
+          const lineNo = idx + 1;
+          return `<div class="${cls}" data-line="${idx}" data-start-line="${lineNo}" data-end-line="${lineNo}" onclick="window.selectCodePair(event, this)"><span class="line-num">${lineNo}</span><span class="line-code">${lineHtml || " "}</span></div>`;
         }).join("");
       }
 
@@ -2870,14 +4009,86 @@ struct MarkdownPreviewView: NSViewRepresentable {
         setTimeout(() => { btn.textContent = old; }, 1100);
       };
 
-      window.updateContent = function(base64, mode, lang) {
+      let _currentRenderMode = "markdown";
+      let _configuredMaxWidth = 960;
+      let _prevBlockFingerprints = [];
+      let _lastContextTarget = null;
+      let _lightboxZoom = 1;
+
+      function applyEffectiveContentWidth() {
+        const el = document.getElementById("content");
+        if (!el) return;
+        if (_currentRenderMode === "markdown" && _configuredMaxWidth && _configuredMaxWidth > 0) {
+          el.style.maxWidth = _configuredMaxWidth + "px";
+        } else {
+          el.style.maxWidth = "none";
+        }
+      }
+
+      function decodeB64UTF8(b64) {
+        if (!b64) return "";
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return new TextDecoder("utf-8").decode(bytes);
+      }
+
+      function collectDiffableUnits(container, mode) {
+        if (!container) return [];
+        if (mode === "code") {
+          const lines = container.querySelectorAll(".code-line");
+          if (lines.length > 0) return Array.from(lines);
+          return Array.from(container.querySelectorAll(".tree-row"));
+        }
+        return Array.from(container.children).filter(el => !el.classList.contains("footnotes-section"));
+      }
+
+      function unitFingerprint(el) {
+        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        return el.tagName + "::" + txt;
+      }
+
+      function captureViewportAnchor(container, mode) {
+        const units = collectDiffableUnits(container, mode);
+        for (const el of units) {
+          const rect = el.getBoundingClientRect();
+          if (rect.bottom > 16) {
+            return {
+              line: Number(el.getAttribute("data-start-line") || "0"),
+              fp: unitFingerprint(el),
+              topOffset: rect.top,
+              scrollY: window.scrollY
+            };
+          }
+        }
+        return { line: 0, fp: "", topOffset: 0, scrollY: window.scrollY };
+      }
+
+      function restoreViewportAnchor(container, mode, anchor) {
+        if (!anchor) return;
+        const units = collectDiffableUnits(container, mode);
+        let matched = units.find(el => unitFingerprint(el) === anchor.fp);
+        if (!matched && anchor.line > 0) {
+          matched = units.find(el => Number(el.getAttribute("data-start-line") || "0") >= anchor.line);
+        }
+        if (matched) {
+          const curTop = matched.getBoundingClientRect().top;
+          window.scrollBy({ top: curTop - anchor.topOffset, behavior: "auto" });
+        } else {
+          window.scrollTo({ top: anchor.scrollY, behavior: "auto" });
+        }
+      }
+
+      window.updateContent = function(base64, mode, lang, isExternalReload, resetFingerprints) {
         try {
-          const binary = atob(base64);
-          const bytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-          const text = new TextDecoder("utf-8").decode(bytes);
+          const text = decodeB64UTF8(base64);
           const container = document.getElementById("content");
           const lowerLang = (lang || "").toLowerCase();
+          _currentRenderMode = mode === "code" ? "code" : "markdown";
+          applyEffectiveContentWidth();
+
+          const savedAnchor = isExternalReload ? captureViewportAnchor(container, _currentRenderMode) : null;
+
           if (mode === "code") {
             if (lowerLang === "json") {
               container.innerHTML = renderJSONTree(text);
@@ -2888,7 +4099,71 @@ struct MarkdownPreviewView: NSViewRepresentable {
             }
           } else {
             container.innerHTML = renderMarkdown(text);
+            _lastReportedHeading = -1;
+            requestAnimationFrame(() => reportActiveHeading(true));
           }
+
+          const newUnits = collectDiffableUnits(container, _currentRenderMode);
+          const newFps = newUnits.map(unitFingerprint);
+
+          if (isExternalReload && savedAnchor) {
+            _suppressHeadingSpyUntil = Date.now() + 350;
+            restoreViewportAnchor(container, _currentRenderMode, savedAnchor);
+
+            const oldCounts = new Map();
+            for (const fp of _prevBlockFingerprints) {
+              oldCounts.set(fp, (oldCounts.get(fp) || 0) + 1);
+            }
+            const changedEls = [];
+            newUnits.forEach((el, idx) => {
+              const fp = newFps[idx];
+              const rem = oldCounts.get(fp) || 0;
+              if (rem > 0 && _prevBlockFingerprints[idx] === fp) {
+                oldCounts.set(fp, rem - 1);
+              } else if (rem > 0) {
+                oldCounts.set(fp, rem - 1);
+              } else {
+                el.classList.add("ai-diff-flash");
+                changedEls.push(el);
+              }
+            });
+
+            let anyVisible = false;
+            let firstOffscreen = null;
+            const vh = window.innerHeight || 700;
+            for (const el of changedEls) {
+              const r = el.getBoundingClientRect();
+              if (r.bottom >= 20 && r.top <= vh - 20) {
+                anyVisible = true;
+              } else if (!firstOffscreen) {
+                firstOffscreen = {
+                  line: Number(el.getAttribute("data-start-line") || "1"),
+                  isAbove: r.top < 20
+                };
+              }
+            }
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.externalDiffReport) {
+              if (!anyVisible && firstOffscreen && changedEls.length > 0) {
+                window.webkit.messageHandlers.externalDiffReport.postMessage({
+                  outOfViewLine: firstOffscreen.line,
+                  isAbove: firstOffscreen.isAbove,
+                  changedCount: changedEls.length
+                });
+              } else {
+                window.webkit.messageHandlers.externalDiffReport.postMessage({
+                  outOfViewLine: null,
+                  isAbove: false,
+                  changedCount: 0
+                });
+              }
+            }
+          } else if (resetFingerprints) {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.externalDiffReport) {
+              window.webkit.messageHandlers.externalDiffReport.postMessage({ outOfViewLine: null, isAbove: false, changedCount: 0 });
+            }
+          }
+
+          _prevBlockFingerprints = newFps;
         } catch (e) {
           document.getElementById("content").textContent = "预览渲染失败: " + e.message;
         }
@@ -2900,13 +4175,426 @@ struct MarkdownPreviewView: NSViewRepresentable {
       };
 
       window.setPreviewWidth = function(px) {
-        const el = document.getElementById("content");
+        _configuredMaxWidth = px || 0;
+        applyEffectiveContentWidth();
+      };
+
+      // ===== Internal Relative Link, Anchor & Line Jumping =====
+      function flashTargetElement(el) {
         if (!el) return;
-        el.style.maxWidth = (px && px > 0) ? (px + "px") : "none";
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.remove("line-jump-flash");
+        void el.offsetWidth;
+        el.classList.add("line-jump-flash");
+        setTimeout(() => el.classList.remove("line-jump-flash"), 1600);
+      }
+
+      window.scrollToAnchorSlug = function(anchorB64) {
+        const raw = decodeB64UTF8(anchorB64).replace(/^#/, "").trim();
+        if (!raw) return;
+        let target = document.getElementById(raw) || document.getElementById(slugifyHeading(raw));
+        if (!target) {
+          const lower = raw.toLowerCase();
+          const hs = document.querySelectorAll("#content h1, #content h2, #content h3, #content h4, #content h5, #content h6");
+          for (const h of hs) {
+            if ((h.textContent || "").trim().toLowerCase() === lower || slugifyHeading(h.textContent || "") === slugifyHeading(raw)) {
+              target = h;
+              break;
+            }
+          }
+        }
+        if (target) {
+          _suppressHeadingSpyUntil = Date.now() + 450;
+          flashTargetElement(target);
+        }
+      };
+
+      window.scrollToSourceLine = function(targetLine, termB64) {
+        const line = Math.max(1, Number(targetLine || 1));
+        const term = decodeB64UTF8(termB64).trim();
+        const container = document.getElementById("content");
+        if (!container) return;
+        const candidates = Array.from(container.querySelectorAll("[data-start-line]"));
+        let best = null;
+        let bestSpan = Infinity;
+        for (const el of candidates) {
+          const s = Number(el.getAttribute("data-start-line") || "0");
+          const e = Number(el.getAttribute("data-end-line") || String(s));
+          if (s <= line && line <= e) {
+            const span = e - s;
+            if (span <= bestSpan) {
+              bestSpan = span;
+              best = el;
+            }
+          }
+        }
+        if (!best) {
+          for (const el of candidates) {
+            const s = Number(el.getAttribute("data-start-line") || "0");
+            if (s >= line) { best = el; break; }
+            best = el;
+          }
+        }
+        if (best) {
+          _suppressHeadingSpyUntil = Date.now() + 450;
+          flashTargetElement(best);
+        }
+        if (term) {
+          window.findInPreview(termB64, 0, false);
+        }
+      };
+
+      document.addEventListener("contextmenu", function(e) {
+        _lastContextTarget = e.target;
+      }, true);
+
+      document.addEventListener("click", function(e) {
+        const a = e.target && e.target.closest ? e.target.closest("#content a") : null;
+        if (!a) return;
+        const rawHref = a.getAttribute("href") || "";
+        if (!rawHref) return;
+        if (rawHref.startsWith("#")) {
+          e.preventDefault();
+          const slug = decodeURIComponent(rawHref.slice(1));
+          const b64 = btoa(unescape(encodeURIComponent(slug)));
+          window.scrollToAnchorSlug(b64);
+          return;
+        }
+        if (!/^(?:https?:|mailto:|tel:|javascript:)/i.test(rawHref)) {
+          e.preventDefault();
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openRelativeLink) {
+            window.webkit.messageHandlers.openRelativeLink.postMessage(rawHref);
+          }
+        }
+      });
+
+      // ===== Image Lightbox Controller =====
+      function applyLightboxZoom() {
+        const img = document.getElementById("img-lightbox-target");
+        const label = document.getElementById("img-lightbox-zoom");
+        if (img) img.style.transform = `scale(${_lightboxZoom})`;
+        if (label) label.textContent = Math.round(_lightboxZoom * 100) + "%";
+      }
+
+      window.openImageLightbox = function(imgEl) {
+        if (!imgEl || !imgEl.src) return;
+        const box = document.getElementById("img-lightbox");
+        const target = document.getElementById("img-lightbox-target");
+        const cap = document.getElementById("img-lightbox-caption");
+        _lightboxZoom = 1;
+        target.src = imgEl.src;
+        target.alt = imgEl.alt || "";
+        if (cap) cap.textContent = imgEl.alt || "";
+        applyLightboxZoom();
+        box.classList.add("open");
+      };
+
+      window.closeImageLightbox = function(ev) {
+        if (ev && ev.target && ev.target.id === "img-lightbox-target") return;
+        const box = document.getElementById("img-lightbox");
+        if (box) box.classList.remove("open");
+      };
+
+      window.stepLightboxZoom = function(delta) {
+        _lightboxZoom = delta === 0 ? 1 : Math.min(4.0, Math.max(0.25, Math.round((_lightboxZoom + delta) * 20) / 20));
+        applyLightboxZoom();
+      };
+
+      document.addEventListener("keydown", function(e) {
+        if (e.key === "Escape") {
+          const box = document.getElementById("img-lightbox");
+          if (box && box.classList.contains("open")) {
+            box.classList.remove("open");
+          }
+        }
+      });
+
+      document.getElementById("img-lightbox").addEventListener("wheel", function(e) {
+        const box = document.getElementById("img-lightbox");
+        if (!box || !box.classList.contains("open")) return;
+        e.preventDefault();
+        window.stepLightboxZoom(e.deltaY < 0 ? 0.12 : -0.12);
+      }, { passive: false });
+
+      // ===== AI Citation Line-Range Extractor (Right-Click & ⇧⌘C) =====
+      function nearestLineElement(node) {
+        let cur = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+        while (cur && cur.id !== "content") {
+          if (cur.hasAttribute && cur.hasAttribute("data-start-line")) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+
+      window.extractAICitation = function(includeSnippet) {
+        const container = document.getElementById("content");
+        const sel = window.getSelection();
+        let startLine = null, endLine = null, snippet = "";
+
+        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          snippet = sel.toString().trim();
+          const allTracked = container ? Array.from(container.querySelectorAll("[data-start-line]")) : [];
+          for (const el of allTracked) {
+            if (range.intersectsNode(el)) {
+              // Prefer deepest leaf blocks that intersect the selection
+              const hasChildHit = Array.from(el.querySelectorAll("[data-start-line]")).some(ch => range.intersectsNode(ch));
+              if (hasChildHit) continue;
+              const s = Number(el.getAttribute("data-start-line") || "1");
+              const e = Number(el.getAttribute("data-end-line") || String(s));
+              startLine = startLine === null ? s : Math.min(startLine, s);
+              endLine = endLine === null ? e : Math.max(endLine, e);
+            }
+          }
+          if (startLine === null) {
+            const aEl = nearestLineElement(range.startContainer);
+            const bEl = nearestLineElement(range.endContainer);
+            if (aEl) {
+              startLine = Number(aEl.getAttribute("data-start-line") || "1");
+              endLine = Number(aEl.getAttribute("data-end-line") || String(startLine));
+            }
+            if (bEl) {
+              const bs = Number(bEl.getAttribute("data-start-line") || "1");
+              const be = Number(bEl.getAttribute("data-end-line") || String(bs));
+              startLine = startLine === null ? bs : Math.min(startLine, bs);
+              endLine = endLine === null ? be : Math.max(endLine, be);
+            }
+          }
+        }
+
+        if (startLine === null && _lastContextTarget) {
+          const ctxEl = nearestLineElement(_lastContextTarget);
+          if (ctxEl) {
+            startLine = Number(ctxEl.getAttribute("data-start-line") || "1");
+            endLine = Number(ctxEl.getAttribute("data-end-line") || String(startLine));
+            if (!snippet) snippet = (ctxEl.textContent || "").trim();
+          }
+        }
+
+        if (startLine === null && container) {
+          const anchor = captureViewportAnchor(container, _currentRenderMode);
+          startLine = Math.max(1, anchor.line || 1);
+          endLine = startLine;
+        }
+
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aiCitation) {
+          window.webkit.messageHandlers.aiCitation.postMessage({
+            startLine: startLine || 1,
+            endLine: endLine || startLine || 1,
+            snippet: snippet,
+            includeSnippet: !!includeSnippet
+          });
+        }
+      };
+
+      // ===== WeChat / Feishu / Email Ready Rich-Text Copy Pipeline =====
+      const LIGHT_PUBLISH_VARS = {
+        "--bg": "#FFFFFF",
+        "--surface": "#F4F6FA",
+        "--border": "#DCE2EC",
+        "--subtle-border": "#E5EAF2",
+        "--text": "#252A35",
+        "--heading": "#111827",
+        "--strong": "#0F172A",
+        "--muted": "#64748B",
+        "--accent": "#2563EB",
+        "--quote-bg": "#F1F5FD",
+        "--quote-text": "#475569",
+        "--inline-code-bg": "#F1F5F9",
+        "--inline-code-text": "#B45309",
+        "--code-bg": "#F6F8FA",
+        "--code-header": "#EEF2F7",
+        "--code-text": "#1E293B",
+        "--uml-bg": "#F8FAFC",
+        "--tok-kw": "#9333EA",
+        "--tok-str": "#15803D",
+        "--tok-com": "#64748B",
+        "--tok-num": "#C2410C",
+        "--tok-type": "#A16207",
+        "--tok-fn": "#1D4ED8",
+        "--tok-prop": "#0E7490",
+        "--tok-tag": "#DC2626"
+      };
+
+      function rasterizeSVGForRichCopy(svgEl, forceLight) {
+        return new Promise(resolve => {
+          try {
+            const cs = getComputedStyle(document.documentElement);
+            const lookup = (name, fb) => {
+              if (forceLight && LIGHT_PUBLISH_VARS[name]) return LIGHT_PUBLISH_VARS[name];
+              return (cs.getPropertyValue(name) || "").trim() || fb;
+            };
+            const w = parseFloat(svgEl.getAttribute("width")) || (svgEl.viewBox && svgEl.viewBox.baseVal ? svgEl.viewBox.baseVal.width : 0) || svgEl.getBoundingClientRect().width || 640;
+            const h = parseFloat(svgEl.getAttribute("height")) || (svgEl.viewBox && svgEl.viewBox.baseVal ? svgEl.viewBox.baseVal.height : 0) || svgEl.getBoundingClientRect().height || 320;
+            const clone = svgEl.cloneNode(true);
+            clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+            clone.setAttribute("width", String(Math.ceil(w)));
+            clone.setAttribute("height", String(Math.ceil(h)));
+            clone.removeAttribute("style");
+
+            const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            bgRect.setAttribute("x", "0");
+            bgRect.setAttribute("y", "0");
+            bgRect.setAttribute("width", "100%");
+            bgRect.setAttribute("height", "100%");
+            bgRect.setAttribute("rx", "10");
+            bgRect.setAttribute("fill", lookup("--uml-bg", "#F8FAFC"));
+            clone.insertBefore(bgRect, clone.firstChild);
+
+            let xml = new XMLSerializer().serializeToString(clone);
+            xml = xml.replace(/var\((--[a-zA-Z0-9_-]+)\)/g, (_, vName) => lookup(vName, "#475569"));
+            if (forceLight) {
+              xml = xml
+                .replace(/fill="#(?:1C1F2B|1B1D26|1E212E|1B1D27|1C1E28|13141A)"/gi, 'fill="#FFFFFF"')
+                .replace(/fill="#232736"/gi, 'fill="#EEF2F8"')
+                .replace(/fill="#(?:E6E9F4|EEF0F8)"/gi, 'fill="#1E293B"')
+                .replace(/fill="#(?:C8CDD9|B7C5E8|A9B1D6|B6C2E8|8B96B8|9AA2BC)"/gi, 'fill="#475569"');
+            }
+
+            const scale = 2;
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.ceil(w) * scale;
+            canvas.height = Math.ceil(h) * scale;
+            const ctx = canvas.getContext("2d");
+            const img = new Image();
+            img.onload = function() {
+              ctx.scale(scale, scale);
+              ctx.drawImage(img, 0, 0, Math.ceil(w), Math.ceil(h));
+              resolve({ dataUrl: canvas.toDataURL("image/png"), width: Math.ceil(w) });
+            };
+            img.onerror = function() { resolve(null); };
+            img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+          } catch (_) {
+            resolve(null);
+          }
+        });
+      }
+
+      window.copyAsRichText = async function(forceLightPublish) {
+        const contentEl = document.getElementById("content");
+        if (!contentEl) return;
+        const cs = getComputedStyle(document.documentElement);
+        const pal = (name, fb) => (forceLightPublish && LIGHT_PUBLISH_VARS[name])
+          ? LIGHT_PUBLISH_VARS[name]
+          : ((cs.getPropertyValue(name) || "").trim() || fb);
+
+        const clone = contentEl.cloneNode(true);
+        clone.querySelectorAll(".frontmatter-card, .uml-zoom-bar, .code-copy-btn, .lang-badge, .tree-toolbar, .tree-path-btn, .pair-jump-pill").forEach(el => el.remove());
+
+        // Rasterize all Mermaid / PlantUML SVG diagrams to 2x PNG <img> for WeChat / Feishu compatibility
+        const liveBoxes = Array.from(contentEl.querySelectorAll(".uml-box"));
+        const cloneBoxes = Array.from(clone.querySelectorAll(".uml-box"));
+        for (let i = 0; i < cloneBoxes.length; i++) {
+          const liveSvg = liveBoxes[i] && liveBoxes[i].querySelector(".uml-svg-stage svg");
+          const cBox = cloneBoxes[i];
+          const header = cBox.querySelector(".uml-box-header");
+          if (header) header.remove();
+          if (liveSvg) {
+            const png = await rasterizeSVGForRichCopy(liveSvg, !!forceLightPublish);
+            if (png && png.dataUrl) {
+              cBox.innerHTML = `<img src="${png.dataUrl}" width="${png.width}" style="max-width:100%;height:auto;display:block;margin:0 auto;border-radius:8px;" />`;
+              cBox.setAttribute("style", `margin:16px 0;padding:12px;background:${pal("--uml-bg","#F8FAFC")};border:1px solid ${pal("--border","#DCE2EC")};border-radius:10px;text-align:center;`);
+            }
+          }
+        }
+
+        const fontSans = `-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`;
+        const fontMono = `'SF Mono', Menlo, Monaco, Consolas, monospace`;
+
+        clone.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach(h => {
+          const lvl = Number(h.tagName.slice(1));
+          const sizes = { 1: "24px", 2: "20px", 3: "17px", 4: "15.5px", 5: "14.5px", 6: "14px" };
+          const bdr = lvl === 1 ? `border-bottom:1px solid ${pal("--border","#DCE2EC")};padding-bottom:8px;` : (lvl === 2 ? `border-bottom:1px solid ${pal("--subtle-border","#E5EAF2")};padding-bottom:5px;` : "");
+          h.setAttribute("style", `font-family:${fontSans};color:${pal("--heading","#111827")};font-size:${sizes[lvl] || "16px"};font-weight:600;line-height:1.4;margin:22px 0 10px;${bdr}`);
+        });
+        clone.querySelectorAll("p").forEach(p => {
+          p.setAttribute("style", `font-family:${fontSans};color:${pal("--text","#252A35")};font-size:15px;line-height:1.8;margin:11px 0;`);
+        });
+        clone.querySelectorAll("strong").forEach(el => {
+          el.setAttribute("style", `color:${pal("--strong","#0F172A")};font-weight:600;`);
+        });
+        clone.querySelectorAll("a").forEach(el => {
+          el.setAttribute("style", `color:${pal("--accent","#2563EB")};text-decoration:none;`);
+        });
+        clone.querySelectorAll("blockquote").forEach(bq => {
+          bq.setAttribute("style", `margin:14px 0;padding:10px 16px;border-left:3.5px solid ${pal("--accent","#2563EB")};background:${pal("--quote-bg","#F1F5FD")};color:${pal("--quote-text","#475569")};border-radius:0 8px 8px 0;`);
+        });
+        const alertColors = {
+          note: ["#2563EB", "#EFF6FF"],
+          tip: ["#16A34A", "#F0FDF4"],
+          important: ["#7C3AED", "#F5F3FF"],
+          warning: ["#D97706", "#FFFBEB"],
+          caution: ["#DC2626", "#FEF2F2"]
+        };
+        clone.querySelectorAll(".md-alert").forEach(al => {
+          let fg = "#2563EB", bg = "#EFF6FF";
+          for (const k of Object.keys(alertColors)) {
+            if (al.classList.contains("md-alert-" + k)) { fg = alertColors[k][0]; bg = alertColors[k][1]; break; }
+          }
+          al.setAttribute("style", `margin:14px 0;padding:12px 16px;border-left:4px solid ${fg};background:${forceLightPublish ? bg : pal("--quote-bg", bg)};border-radius:0 8px 8px 0;`);
+          const t = al.querySelector(".md-alert-title");
+          if (t) {
+            t.querySelectorAll("svg").forEach(s => s.remove());
+            t.setAttribute("style", `color:${fg};font-weight:600;font-size:14px;margin-bottom:4px;`);
+          }
+        });
+        clone.querySelectorAll("code").forEach(c => {
+          if (c.parentElement && c.parentElement.tagName === "PRE") {
+            c.setAttribute("style", `font-family:${fontMono};font-size:13px;line-height:1.65;color:${pal("--code-text","#1E293B")};background:transparent;white-space:pre;`);
+          } else {
+            c.setAttribute("style", `font-family:${fontMono};font-size:13.5px;background:${pal("--inline-code-bg","#F1F5F9")};color:${pal("--inline-code-text","#B45309")};padding:2px 6px;border-radius:4px;`);
+          }
+        });
+        clone.querySelectorAll("pre").forEach(pre => {
+          pre.setAttribute("style", `margin:14px 0;padding:14px 16px;background:${pal("--code-bg","#F6F8FA")};border:1px solid ${pal("--border","#DCE2EC")};border-radius:8px;overflow-x:auto;line-height:1.65;`);
+        });
+        const tokMap = {
+          "tok-kw": "--tok-kw", "tok-str": "--tok-str", "tok-com": "--tok-com",
+          "tok-num": "--tok-num", "tok-type": "--tok-type", "tok-fn": "--tok-fn",
+          "tok-prop": "--tok-prop", "tok-tag": "--tok-tag"
+        };
+        for (const [cls, vName] of Object.entries(tokMap)) {
+          clone.querySelectorAll("." + cls).forEach(sp => {
+            sp.setAttribute("style", `color:${pal(vName, "#334155")};${cls === "tok-com" ? "font-style:italic;" : ""}`);
+          });
+        }
+        clone.querySelectorAll("table").forEach(tbl => {
+          tbl.setAttribute("style", `width:100%;border-collapse:collapse;margin:16px 0;font-size:14px;font-family:${fontSans};`);
+        });
+        clone.querySelectorAll("th").forEach(th => {
+          const align = th.style.textAlign || "left";
+          th.setAttribute("style", `border:1px solid ${pal("--border","#DCE2EC")};padding:8px 12px;background:${pal("--surface","#F4F6FA")};color:${pal("--heading","#111827")};font-weight:600;text-align:${align};`);
+        });
+        clone.querySelectorAll("td").forEach(td => {
+          const align = td.style.textAlign || "left";
+          td.setAttribute("style", `border:1px solid ${pal("--border","#DCE2EC")};padding:8px 12px;color:${pal("--text","#252A35")};text-align:${align};`);
+        });
+        clone.querySelectorAll("ul, ol").forEach(lst => {
+          lst.setAttribute("style", `padding-left:24px;margin:10px 0;color:${pal("--text","#252A35")};font-size:15px;line-height:1.78;`);
+        });
+        clone.querySelectorAll("li").forEach(li => {
+          li.setAttribute("style", `margin:4px 0;line-height:1.78;`);
+        });
+        clone.querySelectorAll("mark.md-highlight").forEach(mk => {
+          mk.setAttribute("style", `background:#FEF08A;color:#1E293B;padding:1px 4px;border-radius:3px;`);
+        });
+
+        const wrapperBg = forceLightPublish ? "#FFFFFF" : pal("--bg", "#FFFFFF");
+        const finalHTML = `<section style="font-family:${fontSans};font-size:15px;line-height:1.8;color:${pal("--text","#252A35")};background-color:${wrapperBg};padding:8px 4px;word-wrap:break-word;">${clone.innerHTML}</section>`;
+        const plainText = (clone.innerText || clone.textContent || "").trim();
+
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.copyRichHTML) {
+          window.webkit.messageHandlers.copyRichHTML.postMessage({
+            html: finalHTML,
+            text: plainText,
+            lightPublish: !!forceLightPublish
+          });
+        }
       };
 
       window.setTheme = function(theme) {
-        document.documentElement.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+        const normalized = (theme === "light" || theme === "sepia") ? theme : "dark";
+        document.documentElement.setAttribute("data-theme", normalized);
       };
 
       window.copyCodeBlock = function(btn) {
@@ -2924,9 +4612,49 @@ struct MarkdownPreviewView: NSViewRepresentable {
         setTimeout(() => { btn.textContent = old; }, 1200);
       };
 
+      let _lastReportedHeading = -1;
+      let _headingScrollRaf = 0;
+      let _suppressHeadingSpyUntil = 0;
+
+      function reportActiveHeading(force) {
+        const hs = document.querySelectorAll("#content > h1, #content > h2, #content > h3, #content > h4, #content > h5, #content > h6");
+        if (!hs || hs.length === 0) return;
+        let active = 0;
+        const atBottom = (window.scrollY > 10) && ((window.scrollY + window.innerHeight) >= (document.documentElement.scrollHeight - 24));
+        if (atBottom) {
+          active = hs.length - 1;
+        } else {
+          for (let i = 0; i < hs.length; i++) {
+            const top = hs[i].getBoundingClientRect().top;
+            if (top <= 120) {
+              active = i;
+            } else {
+              break;
+            }
+          }
+        }
+        if (force || active !== _lastReportedHeading) {
+          _lastReportedHeading = active;
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.activeHeading) {
+            window.webkit.messageHandlers.activeHeading.postMessage(active);
+          }
+        }
+      }
+
+      window.addEventListener("scroll", function() {
+        if (Date.now() < _suppressHeadingSpyUntil) return;
+        if (_headingScrollRaf) return;
+        _headingScrollRaf = requestAnimationFrame(function() {
+          _headingScrollRaf = 0;
+          reportActiveHeading(false);
+        });
+      }, { passive: true });
+
       window.scrollToHeading = function(idx) {
         const hs = document.querySelectorAll("#content > h1, #content > h2, #content > h3, #content > h4, #content > h5, #content > h6");
         if (!hs || idx < 0 || idx >= hs.length) return;
+        _suppressHeadingSpyUntil = Date.now() + 450;
+        _lastReportedHeading = idx;
         const el = hs[idx];
         el.scrollIntoView({ behavior: "smooth", block: "center" });
         el.classList.remove("heading-flash");

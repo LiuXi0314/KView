@@ -17,7 +17,60 @@ final class LineNumberGutterView: NSView {
         }
     }
 
+    private var cachedLineStarts: [Int] = [0]
+    private var lineCacheDirty: Bool = true
+
     override var isFlipped: Bool { true }
+
+    func invalidateLineCache() {
+        lineCacheDirty = true
+    }
+
+    private func ensureLineCache(for text: NSString) {
+        guard lineCacheDirty else { return }
+        lineCacheDirty = false
+        let len = text.length
+        var starts: [Int] = [0]
+        starts.reserveCapacity(max(16, len / 40))
+        var i = 0
+        while i < len {
+            let ch = text.character(at: i)
+            if ch == 10 { // \n
+                starts.append(i + 1)
+                i += 1
+            } else if ch == 13 { // \r or \r\n
+                if i + 1 < len && text.character(at: i + 1) == 10 {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                starts.append(i)
+            } else {
+                i += 1
+            }
+        }
+        cachedLineStarts = starts
+    }
+
+    var cachedLineCount: Int {
+        guard let textView = textView else { return 1 }
+        ensureLineCache(for: textView.string as NSString)
+        return max(1, cachedLineStarts.count)
+    }
+
+    private func lineNumber(forCharOffset offset: Int) -> Int {
+        var lo = 0
+        var hi = cachedLineStarts.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) >> 1
+            if cachedLineStarts[mid] <= offset {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo + 1
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
@@ -32,19 +85,11 @@ final class LineNumberGutterView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let isDark = theme.isDark
-        let bgColor = isDark
-            ? NSColor(red: 0.145, green: 0.161, blue: 0.188, alpha: 1.0)
-            : NSColor(red: 0.968, green: 0.973, blue: 0.982, alpha: 1.0)
-        let borderColor = isDark
-            ? NSColor(white: 1.0, alpha: 0.06)
-            : NSColor(white: 0.0, alpha: 0.07)
-        let normalColor = isDark
-            ? NSColor(red: 0.44, green: 0.48, blue: 0.56, alpha: 1.0)
-            : NSColor(red: 0.56, green: 0.60, blue: 0.67, alpha: 1.0)
-        let activeColor = isDark
-            ? NSColor(red: 0.78, green: 0.83, blue: 0.93, alpha: 1.0)
-            : NSColor(red: 0.18, green: 0.22, blue: 0.30, alpha: 1.0)
+        let p = theme.palette
+        let bgColor = p.nsGutterBg
+        let borderColor = p.nsGutterBorder
+        let normalColor = p.nsGutterNumber
+        let activeColor = p.nsGutterActiveNumber
 
         bgColor.setFill()
         dirtyRect.fill()
@@ -58,23 +103,10 @@ final class LineNumberGutterView: NSView {
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         let text = textView.string as NSString
+        ensureLineCache(for: text)
 
-        let selectedLoc = textView.selectedRange().location
-        let activeLineNumber: Int = {
-            guard selectedLoc <= text.length else { return 1 }
-            var line = 1
-            var idx = 0
-            while idx < selectedLoc {
-                let r = text.lineRange(for: NSRange(location: idx, length: 0))
-                if NSMaxRange(r) <= selectedLoc && NSMaxRange(r) > idx {
-                    line += 1
-                    idx = NSMaxRange(r)
-                } else {
-                    break
-                }
-            }
-            return line
-        }()
+        let selectedLoc = min(textView.selectedRange().location, text.length)
+        let activeLineNumber = lineNumber(forCharOffset: selectedLoc)
 
         let textOrigin = textView.textContainerOrigin
 
@@ -87,24 +119,13 @@ final class LineNumberGutterView: NSView {
             return
         }
 
-        layoutManager.ensureLayout(for: textContainer)
         let visibleRectInText = textView.visibleRect
+        layoutManager.ensureLayout(forBoundingRect: visibleRectInText, in: textContainer)
         let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRectInText, in: textContainer)
         let visibleCharRange = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)
 
-        var lineNumber = 1
-        var scanIdx = 0
-        while scanIdx < visibleCharRange.location && scanIdx < text.length {
-            let lineRange = text.lineRange(for: NSRange(location: scanIdx, length: 0))
-            if NSMaxRange(lineRange) <= visibleCharRange.location {
-                lineNumber += 1
-                scanIdx = NSMaxRange(lineRange)
-            } else {
-                break
-            }
-        }
-
-        var index = scanIdx
+        var lineNumber = lineNumber(forCharOffset: visibleCharRange.location)
+        var index = cachedLineStarts[min(lineNumber - 1, cachedLineStarts.count - 1)]
         let maxIndex = min(NSMaxRange(visibleCharRange) + 1, text.length)
         while index < maxIndex {
             let lineRange = text.lineRange(for: NSRange(location: index, length: 0))
@@ -192,6 +213,30 @@ final class EditorContainerView: NSView {
         gutterView.isHidden = !showLineNumbers
         gutterView.frame = NSRect(x: 0, y: 0, width: gw, height: h)
         scrollView.frame = NSRect(x: gw, y: 0, width: max(0, w - gw), height: h)
+
+        if let textView = scrollView.documentView as? NSTextView {
+            let contentSize = scrollView.contentSize
+            if contentSize.width > 1 {
+                let widthChanged = abs(textView.frame.width - contentSize.width) > 0.5
+                if widthChanged {
+                    textView.frame.size.width = contentSize.width
+                }
+                if let tc = textView.textContainer {
+                    let targetW = max(1, contentSize.width - textView.textContainerInset.width * 2)
+                    if abs(tc.containerSize.width - targetW) > 0.5 {
+                        tc.containerSize = NSSize(width: targetW, height: CGFloat.greatestFiniteMagnitude)
+                    }
+                    if widthChanged, let lm = textView.layoutManager {
+                        lm.ensureLayout(forBoundingRect: textView.visibleRect, in: tc)
+                        textView.needsDisplay = true
+                    }
+                }
+                if textView.frame.height < contentSize.height {
+                    textView.frame.size.height = contentSize.height
+                }
+            }
+        }
+
         if showLineNumbers {
             gutterView.needsDisplay = true
         }
@@ -276,6 +321,7 @@ final class DroppableTextView: NSTextView {
 
 struct DarkTextEditor: NSViewRepresentable {
     @Binding var text: String
+    var textVersion: Int = 0
     var tabID: UUID
     var fileKind: FileKind
     var theme: AppTheme
@@ -289,6 +335,7 @@ struct DarkTextEditor: NSViewRepresentable {
     var showLineNumbers: Bool = false
     var onToggleLineNumbers: (() -> Void)? = nil
     var onScroll: (Double) -> Void
+    var onVisibleCharOffset: ((Int) -> Void)? = nil
     var onFileDrop: ([URL]) -> Void
     var onFormat: () -> Void
     var onFormatSortedJSON: () -> Void
@@ -368,9 +415,15 @@ struct DarkTextEditor: NSViewRepresentable {
         context.coordinator.scrollView = scrollView
         context.coordinator.gutterView = gutter
         context.coordinator.lastTabID = tabID
+        context.coordinator.lastTextVersion = textVersion
         context.coordinator.lastFileKind = fileKind
         context.coordinator.lastTheme = theme
+        gutter.invalidateLineCache()
         context.coordinator.updateGutterWidth()
+
+        DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+            coordinator?.ensureVisibleLayout(resetScrollToTop: true)
+        }
 
         NotificationCenter.default.addObserver(
             context.coordinator,
@@ -403,7 +456,8 @@ struct DarkTextEditor: NSViewRepresentable {
         let tabChanged = context.coordinator.lastTabID != tabID
         let kindChanged = context.coordinator.lastFileKind != fileKind
         let themeChanged = context.coordinator.lastTheme != theme
-        let textChanged = textView.string != text
+        let textVersionChanged = context.coordinator.lastTextVersion != textVersion
+        let textChanged = !tabChanged && textVersionChanged && (textView.string != text)
 
         if tabChanged {
             context.coordinator.cancelPendingHighlight()
@@ -434,14 +488,17 @@ struct DarkTextEditor: NSViewRepresentable {
                 context.coordinator.applyFindHighlights(to: ts, matches: findMatchRanges, active: findActiveRange, theme: theme)
             }
             textView.setSelectedRange(NSRange(location: 0, length: 0))
-            scrollView.contentView.scroll(to: .zero)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+            context.coordinator.gutterView?.invalidateLineCache()
+            context.coordinator.ensureVisibleLayout(resetScrollToTop: true)
             context.coordinator.updateGutterWidth()
             context.coordinator.gutterView?.needsDisplay = true
             context.coordinator.isProgrammaticUpdate = false
-            if text.isEmpty {
-                DispatchQueue.main.async {
-                    textView.window?.makeFirstResponder(textView)
+            let capturedTabID = tabID
+            DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+                guard let coordinator = coordinator, coordinator.lastTabID == capturedTabID else { return }
+                coordinator.ensureVisibleLayout(resetScrollToTop: false)
+                if text.isEmpty {
+                    coordinator.textView?.window?.makeFirstResponder(coordinator.textView)
                 }
             }
         } else if textChanged {
@@ -461,6 +518,8 @@ struct DarkTextEditor: NSViewRepresentable {
             }
             let safeLoc = min(selected.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: safeLoc, length: 0))
+            context.coordinator.gutterView?.invalidateLineCache()
+            context.coordinator.ensureVisibleLayout(resetScrollToTop: false)
             context.coordinator.updateGutterWidth()
             context.coordinator.gutterView?.needsDisplay = true
             context.coordinator.isProgrammaticUpdate = false
@@ -482,6 +541,7 @@ struct DarkTextEditor: NSViewRepresentable {
         }
 
         context.coordinator.lastTabID = tabID
+        context.coordinator.lastTextVersion = textVersion
         context.coordinator.lastFileKind = fileKind
         context.coordinator.lastTheme = theme
         context.coordinator.lastFindRanges = findMatchRanges
@@ -502,6 +562,7 @@ struct DarkTextEditor: NSViewRepresentable {
         weak var gutterView: LineNumberGutterView?
         var lastFormatID: UUID?
         var lastTabID: UUID?
+        var lastTextVersion: Int = -1
         var lastFileKind: FileKind?
         var lastTheme: AppTheme?
         var lastFindRanges: [NSRange] = []
@@ -509,7 +570,50 @@ struct DarkTextEditor: NSViewRepresentable {
         var lastFindJumpID: UUID?
         var lastOutlineJumpID: UUID?
         var isProgrammaticUpdate = false
+        private var lastReportedScrollFraction: Double = -1
         private var highlightWorkItem: DispatchWorkItem?
+
+        /// Forces TextKit 1 to sync container width, lay out the visible rect, and repaint so switching tabs never blanks out.
+        func ensureVisibleLayout(resetScrollToTop: Bool) {
+            guard let scrollView = scrollView,
+                  let textView = textView,
+                  let lm = textView.layoutManager,
+                  let tc = textView.textContainer else { return }
+
+            let contentSize = scrollView.contentSize
+            if contentSize.width > 1 {
+                if abs(textView.frame.width - contentSize.width) > 0.5 {
+                    textView.frame.size.width = contentSize.width
+                }
+                let targetContainerW = max(1, contentSize.width - textView.textContainerInset.width * 2)
+                if abs(tc.containerSize.width - targetContainerW) > 0.5 {
+                    tc.containerSize = NSSize(width: targetContainerW, height: CGFloat.greatestFiniteMagnitude)
+                }
+            }
+
+            if resetScrollToTop {
+                scrollView.contentView.setBoundsOrigin(.zero)
+                lastReportedScrollFraction = 0
+            }
+
+            let visibleRect = NSRect(
+                x: 0,
+                y: resetScrollToTop ? 0 : scrollView.contentView.bounds.origin.y,
+                width: max(contentSize.width, 600),
+                height: max(contentSize.height, 800)
+            )
+            lm.ensureLayout(forBoundingRect: visibleRect, in: tc)
+
+            let usedHeight = lm.usedRect(for: tc).height + textView.textContainerInset.height * 2
+            let targetHeight = max(contentSize.height, usedHeight)
+            if abs(textView.frame.height - targetHeight) > 1 {
+                textView.frame.size.height = targetHeight
+            }
+
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            textView.needsDisplay = true
+            scrollView.contentView.needsDisplay = true
+        }
 
         func applyFindHighlights(to storage: NSTextStorage, matches: [NSRange], active: NSRange?, theme: AppTheme) {
             let totalLen = storage.length
@@ -560,8 +664,8 @@ struct DarkTextEditor: NSViewRepresentable {
         }
 
         func updateGutterWidth() {
-            guard let textView = textView, let gutter = gutterView else { return }
-            let lines = max(1, textView.string.components(separatedBy: .newlines).count)
+            guard let gutter = gutterView else { return }
+            let lines = gutter.cachedLineCount
             let digits = max(3, String(lines).count)
             let desired = CGFloat(digits) * 8.5 + 18
             if abs(gutter.gutterWidth - desired) > 2 {
@@ -571,6 +675,7 @@ struct DarkTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard !isProgrammaticUpdate, let textView = textView else { return }
+            gutterView?.invalidateLineCache()
             parent.text = textView.string
             updateGutterWidth()
             gutterView?.needsDisplay = true
@@ -612,7 +717,27 @@ struct DarkTextEditor: NSViewRepresentable {
             let maxOffset = max(totalHeight - visibleHeight, 1)
             let currentOffset = scrollView.contentView.bounds.origin.y
             let fraction = min(max(currentOffset / maxOffset, 0.0), 1.0)
-            parent.onScroll(fraction)
+            if abs(fraction - lastReportedScrollFraction) >= 0.0015 {
+                lastReportedScrollFraction = fraction
+                parent.onScroll(fraction)
+            }
+
+            if let textView = textView,
+               let lm = textView.layoutManager,
+               let tc = textView.textContainer,
+               let onOffset = parent.onVisibleCharOffset {
+                let totalLen = (textView.string as NSString).length
+                if currentOffset >= maxOffset - 16 && currentOffset > 10 {
+                    onOffset(totalLen)
+                } else {
+                    let pt = NSPoint(
+                        x: textView.textContainerInset.width,
+                        y: max(0, currentOffset - textView.textContainerInset.height + 40)
+                    )
+                    let idx = lm.characterIndex(for: pt, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
+                    onOffset(min(max(idx, 0), totalLen))
+                }
+            }
         }
 
         func applyFormat(_ action: EditorFormatAction) {
@@ -646,6 +771,7 @@ struct DarkTextEditor: NSViewRepresentable {
                 textView.replaceCharacters(in: range, with: replacement)
                 textView.didChangeText()
                 textView.setSelectedRange(NSRange(location: range.location + cursorOffset, length: 0))
+                gutterView?.invalidateLineCache()
                 parent.text = textView.string
                 updateGutterWidth()
                 gutterView?.needsDisplay = true

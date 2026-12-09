@@ -84,6 +84,7 @@ struct FindReplaceBarView: View {
 
     private var matchSummary: String {
         if state.findQuery.isEmpty { return "" }
+        if let err = state.findRegexError { return err }
         if state.findMatchRanges.isEmpty { return "无结果" }
         return "\(state.findCurrentIndex + 1)/\(state.findMatchRanges.count)"
     }

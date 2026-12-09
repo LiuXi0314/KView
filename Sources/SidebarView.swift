@@ -2,76 +2,36 @@ import SwiftUI
 
 struct SidebarView: View {
     @ObservedObject var state: AppState
+    @ObservedObject var store: SidebarStore
+    @FocusState private var isSearchFieldFocused: Bool
 
     private var p: ThemePalette { state.theme.palette }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Segmented Switch: 目录 / 大纲
-            HStack(spacing: 2) {
-                ForEach(SidebarTab.allCases) { tab in
-                    let active = (state.sidebarTab == tab)
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.14)) {
-                            state.sidebarTab = tab
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: tab == .files ? "folder" : "list.bullet.indent")
-                                .font(.system(size: 11.5))
-                            Text(tab.rawValue)
-                                .font(.system(size: 12, weight: active ? .semibold : .regular))
-                            if tab == .outline && !state.outlineHeadings.isEmpty {
-                                Text("\(state.outlineHeadings.count)")
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(active ? p.accent : p.textMuted)
-                            }
-                        }
-                        .foregroundStyle(active ? p.textPrimary : p.textMuted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(active ? p.activeTabBg : Color.clear)
-                                .shadow(color: active && !state.theme.isDark ? Color.black.opacity(0.07) : Color.clear, radius: 1.5, y: 0.5)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(tab.rawValue))
+        filesTabContent
+            .padding(.top, 6)
+            .background(
+                ZStack {
+                    VisualEffectBackground(material: .sidebar, blendingMode: .withinWindow)
+                    p.sidebarBg.opacity(state.theme.isDark ? 0.72 : 0.65)
                 }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(p.surfaceHover))
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
-
-            if state.sidebarTab == .files {
-                filesTabContent
-            } else {
-                outlineTabContent
-            }
-        }
-        .background(
-            ZStack {
-                VisualEffectBackground(material: .sidebar, blendingMode: .withinWindow)
-                p.sidebarBg.opacity(state.theme.isDark ? 0.72 : 0.65)
-            }
-        )
+            )
     }
 
     // MARK: - Files Tab
 
     private var filesTabContent: some View {
-        VStack(spacing: 0) {
+        let queryTrimmed = store.filterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFiltering = !queryTrimmed.isEmpty
+
+        return VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Text(state.rootFolderURL?.lastPathComponent ?? "未打开目录")
+                Text(store.rootURL?.lastPathComponent ?? "未打开目录")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(p.textMuted)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(state.rootFolderURL?.path ?? "")
+                    .help(store.rootURL?.path ?? "")
 
                 Spacer()
 
@@ -79,9 +39,9 @@ struct SidebarView: View {
                     state.newEmptyFileInFolder()
                 }
 
-                if state.rootFolderURL != nil {
+                if store.rootURL != nil {
                     SidebarHeaderButton(systemName: "folder.badge.plus", helpText: "在当前目录新建子文件夹", palette: p) {
-                        state.newFolderInDirectory(state.rootFolderURL)
+                        state.newFolderInDirectory(store.rootURL)
                     }
                 }
 
@@ -92,42 +52,82 @@ struct SidebarView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
 
-            if !state.sidebarNodes.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.textMuted)
-                    TextField("过滤文件名…", text: $state.sidebarFilterQuery)
+            if store.rootURL != nil && !store.isRootEmpty {
+                VStack(spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: store.searchScope == .fullText ? "doc.text.magnifyingglass" : "magnifyingglass")
+                            .font(.system(size: 11))
+                            .foregroundStyle(store.searchScope == .fullText ? p.accent : p.textMuted)
+                        TextField(
+                            store.searchScope == .fullText ? "跨文档搜索正文内容… (⇧⌘F)" : "全目录检索文件名…",
+                            text: $store.filterQuery
+                        )
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(p.textPrimary)
-                    if !state.sidebarFilterQuery.isEmpty {
-                        Button {
-                            state.sidebarFilterQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.textMuted)
+                        .focused($isSearchFieldFocused)
+
+                        if (store.isIndexing || store.isFullTextSearching) && isFiltering {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        } else if !store.filterQuery.isEmpty {
+                            Button {
+                                store.filterQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text("清除搜索"))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("清除过滤"))
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(p.surfaceHover))
+
+                    HStack(spacing: 4) {
+                        ForEach(SidebarSearchScope.allCases) { scope in
+                            let active = (store.searchScope == scope)
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.12)) {
+                                    store.searchScope = scope
+                                }
+                            } label: {
+                                Text(scope.rawValue)
+                                    .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? p.accent : p.textMuted)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .fill(active ? p.accentSoftBg : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(p.surfaceHover.opacity(0.65)))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(p.surfaceHover))
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
+                .onChange(of: state.sidebarSearchFocusID) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                        isSearchFieldFocused = true
+                    }
+                }
             }
 
-            let nodes = state.filteredSidebarNodes
-            if state.sidebarNodes.isEmpty {
+            if store.rootURL == nil || (store.isRootEmpty && !isFiltering) {
                 VStack(spacing: 10) {
                     Spacer()
                     Image(systemName: "folder")
                         .font(.system(size: 24, weight: .regular))
                         .foregroundStyle(p.textMuted.opacity(0.80))
-                    Text(state.rootFolderURL == nil ? "拖入文件夹或点击打开" : "暂无可预览文件")
+                    Text(store.rootURL == nil ? "拖入文件夹或点击打开" : "暂无可预览文件")
                         .font(.system(size: 12))
                         .foregroundStyle(p.textMuted)
                     Button("打开文件夹") {
@@ -144,10 +144,12 @@ struct SidebarView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 12)
-            } else if nodes.isEmpty {
+            } else if store.visibleRows.isEmpty && isFiltering {
                 VStack(spacing: 6) {
                     Spacer()
-                    Text("没有匹配「\(state.sidebarFilterQuery)」的文件")
+                    Text((store.isIndexing || store.isFullTextSearching)
+                         ? (store.searchScope == .fullText ? "正在并发检索文档正文…" : "正在建立全目录索引…")
+                         : (store.searchScope == .fullText ? "未在文档正文中找到「\(queryTrimmed)」" : "没有匹配「\(queryTrimmed)」的文件"))
                         .font(.system(size: 12))
                         .foregroundStyle(p.textMuted)
                         .multilineTextAlignment(.center)
@@ -157,61 +159,40 @@ struct SidebarView: View {
                 .padding(.horizontal, 12)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(nodes) { node in
-                            SidebarNodeRow(
-                                node: node,
-                                state: state,
-                                depth: 0,
-                                forceExpand: !state.sidebarFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            )
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        if isFiltering && store.searchScope == .fullText && store.matchedFileCount > 0 {
+                            Text("在 \(store.matchedFileCount) 个文件中找到 \(store.totalSearchMatches) 处命中")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.textMuted)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                        } else if isFiltering && store.totalSearchMatches > 400 {
+                            Text("共找到 \(store.totalSearchMatches) 项，当前展示前 400 项")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.textMuted)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
                         }
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 6)
-                }
-            }
-        }
-    }
 
-    // MARK: - Outline (TOC) Tab
-
-    private var outlineTabContent: some View {
-        let headings = state.outlineHeadings
-        return VStack(spacing: 0) {
-            if !state.currentFileKind.isMarkdown {
-                VStack(spacing: 8) {
-                    Spacer()
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(p.textMuted.opacity(0.80))
-                    Text("大纲视图仅支持 Markdown 文档")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.textMuted)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-            } else if headings.isEmpty {
-                VStack(spacing: 8) {
-                    Spacer()
-                    Image(systemName: "list.bullet.indent")
-                        .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(p.textMuted.opacity(0.80))
-                    Text("当前文档暂无 # 标题")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.textMuted)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(headings) { item in
-                            OutlineHeadingRow(item: item, palette: p) {
-                                state.jumpToHeading(item)
-                            }
+                        ForEach(store.visibleRows) { row in
+                            FlatSidebarRowView(
+                                row: row,
+                                selectedFileURL: state.currentFileURL,
+                                palette: p,
+                                onToggleFolder: { url in
+                                    store.toggleFolder(url)
+                                },
+                                onToggleFullTextGroup: { url in
+                                    store.toggleFullTextFileGroup(url)
+                                },
+                                onOpenFile: { url in
+                                    state.openFile(url: url)
+                                },
+                                onOpenFullTextHit: { url, line in
+                                    state.openFile(url: url, targetLine: line, highlightTerm: queryTrimmed)
+                                },
+                                state: state
+                            )
                         }
                     }
                     .padding(.vertical, 4)
@@ -249,64 +230,20 @@ private struct SidebarHeaderButton: View {
     }
 }
 
-private struct OutlineHeadingRow: View {
-    let item: HeadingItem
+private struct FlatSidebarRowView: View {
+    let row: FlatSidebarRow
+    let selectedFileURL: URL?
     let palette: ThemePalette
-    let action: () -> Void
+    let onToggleFolder: (URL) -> Void
+    let onToggleFullTextGroup: (URL) -> Void
+    let onOpenFile: (URL) -> Void
+    let onOpenFullTextHit: (URL, Int) -> Void
+    let state: AppState
 
     @StateObject private var hover = HoverState()
 
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text("H\(item.level)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(item.level <= 2 ? palette.accent : palette.textMuted)
-                    .frame(width: 20, alignment: .leading)
-
-                Text(item.title)
-                    .font(.system(size: item.level == 1 ? 13 : 12.5, weight: item.level <= 2 ? .medium : .regular))
-                    .foregroundStyle(item.level <= 2 ? palette.textPrimary : palette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, CGFloat(max(0, item.level - 1)) * 10 + 8)
-            .padding(.trailing, 8)
-            .padding(.vertical, 5.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hover.isHovered ? palette.surfaceHover : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover.isHovered = $0 }
-        .help(item.title)
-    }
-}
-
-private struct SidebarNodeRow: View {
-    let node: FileNode
-    @ObservedObject var state: AppState
-    let depth: Int
-    var forceExpand: Bool = false
-
-    @StateObject private var hover = HoverState()
-
-    private var p: ThemePalette { state.theme.palette }
-
-    var isExpanded: Bool {
-        forceExpand || !state.collapsedFolders.contains(node.url)
-    }
-
-    var isSelected: Bool {
-        state.currentFileURL == node.url
-    }
-
-    private var iconName: String {
-        switch node.fileKind {
+    private func iconName(for kind: FileKind) -> String {
+        switch kind {
         case .markdown: return "doc.richtext"
         case .image: return "photo"
         case .pdf: return "doc.text.fill"
@@ -314,96 +251,92 @@ private struct SidebarNodeRow: View {
         }
     }
 
-    private var iconColor: Color {
-        if isSelected { return p.accent }
-        switch node.fileKind {
-        case .markdown: return p.textMuted
-        case .image: return p.imageIconTint.opacity(0.90)
+    private func iconColor(for kind: FileKind, isSelected: Bool) -> Color {
+        if isSelected { return palette.accent }
+        switch kind {
+        case .markdown: return palette.textMuted
+        case .image: return palette.imageIconTint.opacity(0.90)
         case .pdf: return Color(red: 0.88, green: 0.36, blue: 0.38).opacity(0.90)
-        case .code: return p.codeIconTint.opacity(0.90)
+        case .code: return palette.codeIconTint.opacity(0.90)
         }
     }
 
     var body: some View {
-        if node.isDirectory {
-            VStack(alignment: .leading, spacing: 1) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
-                        if state.collapsedFolders.contains(node.url) {
-                            state.collapsedFolders.remove(node.url)
-                        } else {
-                            state.collapsedFolders.insert(node.url)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(p.textMuted)
-                            .frame(width: 11)
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(p.accent.opacity(0.85))
-                        Text(node.name)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(p.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                    }
-                    .padding(.leading, CGFloat(depth) * 12 + 6)
-                    .padding(.trailing, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(hover.isHovered ? p.surfaceHover : Color.clear)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { hover.isHovered = $0 }
-                .help(node.name)
-                .contextMenu {
-                    Button("新建子文件夹…") { state.newFolderInDirectory(node.url) }
-                    Button("重命名…") { state.renameFileOrFolder(node.url) }
-                    Divider()
-                    Button("复制") { state.copyFileToClipboard(node.url) }
-                    Button("复制路径") { state.copyFilePath(node.url) }
-                    Button("复制相对路径") { state.copyRelativePath(node.url) }
-                    Button("复制文件夹名") { state.copyFileName(node.url) }
-                    Divider()
-                    Button("在访达中显示") { state.revealInFinder(node.url) }
-                    Button("移到废纸篓", role: .destructive) { state.moveToTrash(node.url) }
-                }
-
-                if isExpanded, let children = node.children {
-                    ForEach(children) { child in
-                        SidebarNodeRow(node: child, state: state, depth: depth + 1, forceExpand: forceExpand)
-                    }
-                }
-            }
-        } else {
+        switch row.kind {
+        case .directory(let node):
             Button {
-                state.openFile(url: node.url)
+                onToggleFolder(node.url)
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: iconName)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(iconColor)
-                        .frame(width: 15)
+                HStack(spacing: 5) {
+                    if row.isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.65)
+                            .frame(width: 11, height: 11)
+                    } else {
+                        Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                            .frame(width: 11)
+                    }
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.accent.opacity(0.85))
                     Text(node.name)
-                        .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
-                        .foregroundStyle(isSelected ? p.textPrimary : p.textSecondary)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
                 }
-                .padding(.leading, CGFloat(depth) * 12 + 22)
+                .padding(.leading, CGFloat(row.depth) * 12 + 6)
                 .padding(.trailing, 8)
                 .padding(.vertical, 5)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? p.activeTabBg : (hover.isHovered ? p.surfaceHover : Color.clear))
+                        .fill(hover.isHovered ? palette.surfaceHover : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hover.isHovered = $0 }
+            .help(node.name)
+            .contextMenu {
+                Button("新建子文件夹…") { state.newFolderInDirectory(node.url) }
+                Button("重命名…") { state.renameFileOrFolder(node.url) }
+                Divider()
+                Button("复制") { state.copyFileToClipboard(node.url) }
+                Button("复制路径") { state.copyFilePath(node.url) }
+                Button("复制相对路径") { state.copyRelativePath(node.url) }
+                Button("复制文件夹名") { state.copyFileName(node.url) }
+                Divider()
+                Button("在访达中显示") { state.revealInFinder(node.url) }
+                Button("移到废纸篓", role: .destructive) { state.moveToTrash(node.url) }
+            }
+
+        case .file(let node):
+            let isSelected = (selectedFileURL?.standardizedFileURL == node.url.standardizedFileURL)
+            Button {
+                onOpenFile(node.url)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: iconName(for: node.fileKind))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(iconColor(for: node.fileKind, isSelected: isSelected))
+                        .frame(width: 15)
+                    Text(node.name)
+                        .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                }
+                .padding(.leading, CGFloat(row.depth) * 12 + 22)
+                .padding(.trailing, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isSelected ? palette.activeTabBg : (hover.isHovered ? palette.surfaceHover : Color.clear))
                 )
                 .contentShape(Rectangle())
             }
@@ -418,9 +351,155 @@ private struct SidebarNodeRow: View {
                 Button("复制相对路径") { state.copyRelativePath(node.url) }
                 Button("复制文件名") { state.copyFileName(node.url) }
                 Divider()
-                Button("在 Finder 中显示") { state.revealInFinder(node.url) }
+                Button("在访达中显示") { state.revealInFinder(node.url) }
                 Button("移到废纸篓", role: .destructive) { state.moveToTrash(node.url) }
             }
+
+        case .emptyPlaceholder:
+            HStack(spacing: 5) {
+                Text("空文件夹")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textMuted.opacity(0.65))
+                    .italic()
+                Spacer()
+            }
+            .padding(.leading, CGFloat(row.depth) * 12 + 22)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4)
+
+        case .searchResult(let node, let relativePath):
+            let isSelected = (selectedFileURL?.standardizedFileURL == node.url.standardizedFileURL)
+            let parentDir = (relativePath as NSString).deletingLastPathComponent
+            Button {
+                onOpenFile(node.url)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: iconName(for: node.fileKind))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(iconColor(for: node.fileKind, isSelected: isSelected))
+                        .frame(width: 15)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(node.name)
+                            .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                            .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if !parentDir.isEmpty {
+                            Text(parentDir)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(palette.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.leading, 8)
+                .padding(.trailing, 8)
+                .padding(.vertical, 4.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isSelected ? palette.activeTabBg : (hover.isHovered ? palette.surfaceHover : Color.clear))
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hover.isHovered = $0 }
+            .help(relativePath)
+            .contextMenu {
+                Button("重命名…") { state.renameFileOrFolder(node.url) }
+                Divider()
+                Button("复制") { state.copyFileToClipboard(node.url) }
+                Button("复制路径") { state.copyFilePath(node.url) }
+                Button("复制相对路径") { state.copyRelativePath(node.url) }
+                Button("复制文件名") { state.copyFileName(node.url) }
+                Divider()
+                Button("在访达中显示") { state.revealInFinder(node.url) }
+                Button("移到废纸篓", role: .destructive) { state.moveToTrash(node.url) }
+            }
+
+        case .fullTextFileHeader(let node, let relativePath, let hitCount):
+            let isSelected = (selectedFileURL?.standardizedFileURL == node.url.standardizedFileURL)
+            Button {
+                onToggleFullTextGroup(node.url)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(palette.textMuted)
+                        .frame(width: 11)
+                    Image(systemName: iconName(for: node.fileKind))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(iconColor(for: node.fileKind, isSelected: isSelected))
+                        .frame(width: 14)
+                    Text(node.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text("\(hitCount)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(palette.accentSoftBg))
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 8)
+                .padding(.vertical, 4.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hover.isHovered ? palette.surfaceHover : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hover.isHovered = $0 }
+            .help(relativePath)
+            .contextMenu {
+                Button("打开文件") { onOpenFile(node.url) }
+                Button("复制相对路径") { state.copyRelativePath(node.url) }
+                Button("在访达中显示") { state.revealInFinder(node.url) }
+            }
+
+        case .fullTextHit(let node, let hit):
+            Button {
+                onOpenFullTextHit(node.url, hit.lineNumber)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(hit.lineNumber)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                        .frame(width: 28, alignment: .trailing)
+
+                    (
+                        Text(hit.prefix)
+                            .foregroundColor(palette.textMuted)
+                        + Text(hit.matched)
+                            .fontWeight(.semibold)
+                            .foregroundColor(palette.accent)
+                        + Text(hit.suffix)
+                            .foregroundColor(palette.textSecondary)
+                    )
+                    .font(.system(size: 11.5))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(hover.isHovered ? palette.surfaceHover : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hover.isHovered = $0 }
+            .help("第 \(hit.lineNumber) 行：\(hit.prefix)\(hit.matched)\(hit.suffix)")
         }
     }
 }

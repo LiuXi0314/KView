@@ -45,6 +45,9 @@ struct KViewApp: App {
             ContentView(state: state)
                 .frame(minWidth: 760, minHeight: 500)
                 .ignoresSafeArea(.all, edges: .top)
+                .onOpenURL { url in
+                    state.handleOpen(url: url)
+                }
                 .onAppear {
                     appDelegate.openURLHandler = { urls in
                         for url in urls {
@@ -55,11 +58,20 @@ struct KViewApp: App {
                         state.confirmCloseAllDirtyTabs()
                     }
                     configureWindowAppearance()
+                    processLaunchCLIArguments()
                 }
         }
+        .handlesExternalEvents(matching: Set(arrayLiteral: "*"))
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 740)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Divider()
+                Button("安装 'kview' 命令行工具…") {
+                    installKViewCLITool()
+                }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("新建空标签页") { state.newDocument() }
                     .keyboardShortcut("t", modifiers: .command)
@@ -98,6 +110,14 @@ struct KViewApp: App {
 
                 Divider()
 
+                Button("复制为富文本（公众号 / 飞书白底排版）") { state.copyPreviewAsRichText(forceLightPublishTheme: true) }
+                    .disabled(!state.currentFileKind.isMarkdown)
+
+                Button("复制为富文本（按当前主题配色）") { state.copyPreviewAsRichText(forceLightPublishTheme: false) }
+                    .disabled(!state.currentFileKind.isMarkdown)
+
+                Divider()
+
                 Button("关闭当前标签页") { state.closeActiveTab() }
                     .keyboardShortcut("w", modifiers: .command)
 
@@ -117,8 +137,11 @@ struct KViewApp: App {
             CommandGroup(after: .textEditing) {
                 Divider()
 
-                Button("查找...") { state.openFindBar(showReplace: false) }
+                Button("当前文档查找...") { state.openFindBar(showReplace: false) }
                     .keyboardShortcut("f", modifiers: .command)
+
+                Button("跨文档全文搜索...") { state.activateFullTextSearch() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
 
                 Button("查找与替换...") { state.openFindBar(showReplace: true) }
                     .keyboardShortcut("f", modifiers: [.command, .option])
@@ -128,6 +151,16 @@ struct KViewApp: App {
 
                 Button("查找上一个") { state.findPrevious() }
                     .keyboardShortcut("g", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("复制 AI 路径行号 (@path#L起-L止)") { state.copyAICitation(includeSnippet: false) }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(state.currentFileKind.isBinaryMedia)
+
+                Button("复制 AI 引用（含选中原文）") { state.copyAICitation(includeSnippet: true) }
+                    .keyboardShortcut("c", modifiers: [.command, .option, .shift])
+                    .disabled(state.currentFileKind.isBinaryMedia)
             }
 
             CommandMenu("视图") {
@@ -138,7 +171,13 @@ struct KViewApp: App {
                 }
                 .keyboardShortcut("\\", modifiers: .command)
 
-                Button("切换大纲视图") {
+                Button("重置侧边栏宽度") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        state.resetSidebarWidth()
+                    }
+                }
+
+                Button(state.isOutlinePinned ? "收起右侧大纲" : "固定右侧大纲") {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         state.toggleOutlineTab()
                     }
@@ -150,7 +189,23 @@ struct KViewApp: App {
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option])
 
-                Button("切换深色 / 浅色外观") {
+                Menu("外观主题") {
+                    ForEach(AppTheme.allCases) { item in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                state.setTheme(item)
+                            }
+                        } label: {
+                            if state.theme == item {
+                                Label(item.label, systemImage: "checkmark")
+                            } else {
+                                Text(item.label)
+                            }
+                        }
+                    }
+                }
+
+                Button("循环切换外观主题") {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         state.toggleTheme()
                     }
@@ -167,13 +222,13 @@ struct KViewApp: App {
 
                 Divider()
 
-                Button("仅编辑模式") { state.viewMode = .editorOnly }
+                Button("仅编辑模式") { state.setUserViewMode(.editorOnly) }
                     .keyboardShortcut("1", modifiers: .command)
 
-                Button("双栏预览模式") { state.viewMode = .split }
+                Button("双栏预览模式") { state.setUserViewMode(.split) }
                     .keyboardShortcut("2", modifiers: .command)
 
-                Button("仅预览模式") { state.viewMode = .previewOnly }
+                Button("纯预览模式") { state.setUserViewMode(.previewOnly) }
                     .keyboardShortcut("3", modifiers: .command)
 
                 Divider()
@@ -241,4 +296,125 @@ struct KViewApp: App {
             }
         }
     }
+
+    private func processLaunchCLIArguments() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        guard !args.isEmpty else { return }
+        var skipNext = false
+        for arg in args {
+            if skipNext {
+                skipNext = false
+                continue
+            }
+            if arg == "-NSDocumentRevisionsDebugMode" || arg == "-AppleLanguages" {
+                skipNext = true
+                continue
+            }
+            if arg.hasPrefix("-") { continue }
+            if arg.lowercased().hasPrefix("kview://"), let schemeURL = URL(string: arg) {
+                state.handleOpen(url: schemeURL)
+                continue
+            }
+            let expanded = (arg as NSString).expandingTildeInPath
+            let url: URL
+            if expanded.hasPrefix("/") {
+                url = URL(fileURLWithPath: expanded)
+            } else {
+                let cwd = FileManager.default.currentDirectoryPath
+                url = URL(fileURLWithPath: expanded, relativeTo: URL(fileURLWithPath: cwd)).standardizedFileURL
+            }
+            state.handleOpen(url: url)
+        }
+    }
+
+    private func installKViewCLITool() {
+        let scriptContent: String
+        if let bundledURL = Bundle.main.url(forResource: "kview", withExtension: nil),
+           let bundled = try? String(contentsOf: bundledURL, encoding: .utf8) {
+            scriptContent = bundled
+        } else {
+            scriptContent = Self.fallbackCLIScript
+        }
+
+        let fm = FileManager.default
+        let primaryDir = "/usr/local/bin"
+        let primaryTarget = "\(primaryDir)/kview"
+
+        if fm.isWritableFile(atPath: primaryDir) || (fm.fileExists(atPath: primaryTarget) && fm.isWritableFile(atPath: primaryTarget)) {
+            do {
+                try? fm.removeItem(atPath: primaryTarget)
+                try scriptContent.write(toFile: primaryTarget, atomically: true, encoding: .utf8)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: primaryTarget)
+                state.showToast("已安装终端命令：/usr/local/bin/kview")
+                return
+            } catch {
+                // Fall through to ~/.local/bin
+            }
+        }
+
+        let homeLocalBin = (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin")
+        let fallbackTarget = (homeLocalBin as NSString).appendingPathComponent("kview")
+        do {
+            try fm.createDirectory(atPath: homeLocalBin, withIntermediateDirectories: true)
+            try? fm.removeItem(atPath: fallbackTarget)
+            try scriptContent.write(toFile: fallbackTarget, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fallbackTarget)
+
+            let alert = NSAlert()
+            alert.messageText = "已安装 'kview' 命令行工具"
+            alert.informativeText = """
+            已写入：\(fallbackTarget)
+
+            若终端提示找不到 kview，请确保 ~/.zshrc 中包含：
+            export PATH="$HOME/.local/bin:$PATH"
+
+            用法示例：
+              kview .
+              kview README.md
+              kview Sources/Models.swift:42
+            """
+            alert.addButton(withTitle: "好")
+            alert.runModal()
+            state.showToast("已安装终端命令：~/.local/bin/kview")
+        } catch {
+            state.showToast("安装 kview 命令失败：\(error.localizedDescription)")
+        }
+    }
+
+    private static let fallbackCLIScript = #"""
+    #!/bin/bash
+    set -euo pipefail
+    APP_PATH="/Applications/KView.app"
+    if [ ! -d "$APP_PATH" ]; then
+        echo "未找到 /Applications/KView.app，请先将 KView 安装到应用程序目录。" >&2
+        exit 1
+    fi
+    if [ "$#" -eq 0 ]; then
+        open "$APP_PATH"
+        exit 0
+    fi
+    for raw in "$@"; do
+        python3 - "$raw" "$PWD" "$APP_PATH" << 'PY'
+    import os, sys, subprocess, urllib.parse
+    raw, cwd, app_path = sys.argv[1], sys.argv[2], sys.argv[3]
+    anchor = ""
+    line = ""
+    path_part = raw
+    if "#" in path_part and not os.path.exists(os.path.join(cwd, path_part)):
+        path_part, anchor = path_part.split("#", 1)
+    if ":" in path_part and not os.path.exists(os.path.join(cwd, path_part)):
+        base, tail = path_part.rsplit(":", 1)
+        if tail.isdigit():
+            path_part, line = base, tail
+    abs_path = os.path.abspath(os.path.expanduser(path_part) if path_part.startswith("~") else os.path.join(cwd, path_part))
+    params = {"path": abs_path}
+    if line:
+        params["line"] = line
+    if anchor:
+        params["anchor"] = anchor
+    url = "kview://open?" + urllib.parse.urlencode(params)
+    subprocess.run(["open", url], check=False)
+    PY
+    done
+    """#
 }

@@ -8,13 +8,55 @@ guard CommandLine.arguments.count >= 3 else {
 }
 let pngOutPath = CommandLine.arguments[1]
 let icnsOutPath = CommandLine.arguments[2]
-let colorSpace = CGColorSpaceCreateDeviceRGB()
+let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
 func cgColor(_ hex: UInt32, alpha: CGFloat = 1.0) -> CGColor {
     let r = CGFloat((hex >> 16) & 0xFF) / 255.0
     let g = CGFloat((hex >> 8) & 0xFF) / 255.0
     let b = CGFloat(hex & 0xFF) / 255.0
     return CGColor(colorSpace: colorSpace, components: [r, g, b, alpha])!
+}
+
+/// Apple-style continuous squircle path (superellipse approximation via cubic Beziers)
+func makeSquirclePath(in rect: CGRect, radius r: CGFloat) -> CGPath {
+    let path = CGMutablePath()
+    let minX = rect.minX, maxX = rect.maxX
+    let minY = rect.minY, maxY = rect.maxY
+    let k: CGFloat = r * 1.18
+    let c: CGFloat = r * 0.44
+
+    path.move(to: CGPoint(x: minX + k, y: minY))
+    path.addLine(to: CGPoint(x: maxX - k, y: minY))
+    path.addCurve(to: CGPoint(x: maxX, y: minY + k),
+                  control1: CGPoint(x: maxX - c, y: minY),
+                  control2: CGPoint(x: maxX, y: minY + c))
+    path.addLine(to: CGPoint(x: maxX, y: maxY - k))
+    path.addCurve(to: CGPoint(x: maxX - k, y: maxY),
+                  control1: CGPoint(x: maxX, y: maxY - c),
+                  control2: CGPoint(x: maxX - c, y: maxY))
+    path.addLine(to: CGPoint(x: minX + k, y: maxY))
+    path.addCurve(to: CGPoint(x: minX, y: maxY - k),
+                  control1: CGPoint(x: minX + c, y: maxY),
+                  control2: CGPoint(x: minX, y: maxY - c))
+    path.addLine(to: CGPoint(x: minX, y: minY + k))
+    path.addCurve(to: CGPoint(x: minX + k, y: minY),
+                  control1: CGPoint(x: minX, y: minY + c),
+                  control2: CGPoint(x: minX + c, y: minY))
+    path.closeSubpath()
+    return path
+}
+
+/// Exact stadium/capsule path between two points (mathematically smooth semicircles)
+func makeCapsulePath(from p1: CGPoint, to p2: CGPoint, width: CGFloat) -> CGPath {
+    let r = width * 0.5
+    let dx = p2.x - p1.x
+    let dy = p2.y - p1.y
+    let angle = atan2(dy, dx)
+    let path = CGMutablePath()
+    path.addArc(center: p1, radius: r, startAngle: angle + .pi / 2, endAngle: angle - .pi / 2, clockwise: false)
+    path.addArc(center: p2, radius: r, startAngle: angle - .pi / 2, endAngle: angle + .pi / 2, clockwise: false)
+    path.closeSubpath()
+    return path
 }
 
 func renderPNGData(size: Int) -> Data {
@@ -38,103 +80,225 @@ func renderPNGData(size: Int) -> Data {
     ctx.setShouldAntialias(true)
     ctx.interpolationQuality = .high
 
-    let squircleRect = CGRect(x: 88, y: 88, width: 848, height: 848)
-    let squirclePath = CGPath(roundedRect: squircleRect, cornerWidth: 190, cornerHeight: 190, transform: nil)
+    let sqRect = CGRect(x: 100, y: 100, width: 824, height: 824)
+    let sqRadius: CGFloat = 186
+    let sqPath = makeSquirclePath(in: sqRect, radius: sqRadius)
 
-    // 1. Background gradient inside squircle
+    // 0. Grounded macOS squircle drop shadow (scaled for resolution independence)
     ctx.saveGState()
-    ctx.addPath(squirclePath)
+    ctx.setShadow(offset: CGSize(width: 0, height: -18 * scale), blur: 34 * scale, color: cgColor(0x04070D, alpha: 0.40))
+    ctx.setFillColor(cgColor(0x0E131D, alpha: 1.0))
+    ctx.addPath(sqPath)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -5 * scale), blur: 10 * scale, color: cgColor(0x000000, alpha: 0.25))
+    ctx.setFillColor(cgColor(0x0E131D, alpha: 1.0))
+    ctx.addPath(sqPath)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // 1. Deep Refined Graphite-Navy Silk Canvas
+    ctx.saveGState()
+    ctx.addPath(sqPath)
     ctx.clip()
 
     let bgGrad = CGGradient(
         colorsSpace: colorSpace,
-        colors: [cgColor(0x31394A), cgColor(0x242A36), cgColor(0x1A1F29)] as CFArray,
-        locations: [0.0, 0.52, 1.0]
+        colors: [
+            cgColor(0x2B3447),
+            cgColor(0x1C2230),
+            cgColor(0x131721)
+        ] as CFArray,
+        locations: [0.0, 0.50, 1.0]
     )!
-    ctx.drawLinearGradient(bgGrad, start: CGPoint(x: 88, y: 88), end: CGPoint(x: 936, y: 936), options: [])
+    ctx.drawLinearGradient(
+        bgGrad,
+        start: CGPoint(x: 512, y: 100),
+        end: CGPoint(x: 512, y: 924),
+        options: []
+    )
 
-    // 2. Silky top-left radial glow (startRadius = 0 so no center artifact)
-    let glowGrad = CGGradient(
+    // Overhead soft studio skylight
+    let studioLight = CGGradient(
         colorsSpace: colorSpace,
-        colors: [cgColor(0x6FA6FF, alpha: 0.22), cgColor(0x6FA6FF, alpha: 0.05), cgColor(0x6FA6FF, alpha: 0.0)] as CFArray,
+        colors: [
+            cgColor(0x98C5FF, alpha: 0.22),
+            cgColor(0x5A8FFF, alpha: 0.05),
+            cgColor(0x5A8FFF, alpha: 0.0)
+        ] as CFArray,
         locations: [0.0, 0.55, 1.0]
     )!
     ctx.drawRadialGradient(
-        glowGrad,
-        startCenter: CGPoint(x: 320, y: 220),
+        studioLight,
+        startCenter: CGPoint(x: 512, y: 150),
         startRadius: 0,
-        endCenter: CGPoint(x: 320, y: 220),
-        endRadius: 560,
+        endCenter: CGPoint(x: 512, y: 150),
+        endRadius: 580,
         options: [.drawsBeforeStartLocation]
     )
 
-    // 3. Subtle split-preview right pane highlight
-    let paneGrad = CGGradient(
-        colorsSpace: colorSpace,
-        colors: [cgColor(0xFFFFFF, alpha: 0.055), cgColor(0xFFFFFF, alpha: 0.015)] as CFArray,
-        locations: [0.0, 1.0]
-    )!
+    // Subtle recessed inner optical glass rim
+    let trayRect = sqRect.insetBy(dx: 26, dy: 26)
+    let trayPath = makeSquirclePath(in: trayRect, radius: 162)
     ctx.saveGState()
-    ctx.clip(to: CGRect(x: 512, y: 88, width: 424, height: 848))
-    ctx.drawLinearGradient(paneGrad, start: CGPoint(x: 512, y: 88), end: CGPoint(x: 512, y: 936), options: [])
-    ctx.restoreGState()
-
-    ctx.setStrokeColor(cgColor(0xFFFFFF, alpha: 0.06))
-    ctx.setLineWidth(2)
-    ctx.move(to: CGPoint(x: 512, y: 156))
-    ctx.addLine(to: CGPoint(x: 512, y: 868))
+    ctx.addPath(trayPath)
+    ctx.setFillColor(cgColor(0x0B0F17, alpha: 0.16))
+    ctx.fillPath()
+    ctx.addPath(trayPath)
+    ctx.setStrokeColor(cgColor(0xFFFFFF, alpha: 0.065))
+    ctx.setLineWidth(1.5)
     ctx.strokePath()
     ctx.restoreGState()
 
-    // 4. Inner rim highlight
-    ctx.saveGState()
-    let rimPath = CGPath(roundedRect: CGRect(x: 90, y: 90, width: 844, height: 844), cornerWidth: 188, cornerHeight: 188, transform: nil)
-    ctx.addPath(rimPath)
-    ctx.setStrokeColor(cgColor(0xFFFFFF, alpha: 0.16))
-    ctx.setLineWidth(3.5)
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    // 5. Geometric K — Left vertical stem
-    ctx.saveGState()
-    let stemPath = CGPath(roundedRect: CGRect(x: 296, y: 274, width: 94, height: 476), cornerWidth: 47, cornerHeight: 47, transform: nil)
-    ctx.addPath(stemPath)
-    ctx.clip()
-    let stemGrad = CGGradient(
+    // Soft sapphire backlight aura behind the K monogram
+    let haloGrad = CGGradient(
         colorsSpace: colorSpace,
-        colors: [cgColor(0xF7F9FF), cgColor(0xCBD5EA)] as CFArray,
-        locations: [0.0, 1.0]
-    )!
-    ctx.drawLinearGradient(stemGrad, start: CGPoint(x: 296, y: 274), end: CGPoint(x: 296, y: 750), options: [])
-    ctx.restoreGState()
-
-    // 6. Geometric K — Right precision chevron arms
-    ctx.saveGState()
-    let wingPath = CGMutablePath()
-    wingPath.move(to: CGPoint(x: 656, y: 290))
-    wingPath.addCurve(to: CGPoint(x: 723, y: 289), control1: CGPoint(x: 674, y: 271), control2: CGPoint(x: 704, y: 271))
-    wingPath.addCurve(to: CGPoint(x: 724, y: 357), control1: CGPoint(x: 742, y: 308), control2: CGPoint(x: 742, y: 338))
-    wingPath.addLine(to: CGPoint(x: 560, y: 512))
-    wingPath.addLine(to: CGPoint(x: 724, y: 667))
-    wingPath.addCurve(to: CGPoint(x: 723, y: 735), control1: CGPoint(x: 742, y: 686), control2: CGPoint(x: 742, y: 716))
-    wingPath.addCurve(to: CGPoint(x: 656, y: 734), control1: CGPoint(x: 704, y: 753), control2: CGPoint(x: 674, y: 753))
-    wingPath.addLine(to: CGPoint(x: 463, y: 548))
-    wingPath.addCurve(to: CGPoint(x: 463, y: 476), control1: CGPoint(x: 443, y: 528), control2: CGPoint(x: 443, y: 496))
-    wingPath.closeSubpath()
-
-    ctx.addPath(wingPath)
-    ctx.clip()
-    let wingGrad = CGGradient(
-        colorsSpace: colorSpace,
-        colors: [cgColor(0x88C0FF), cgColor(0x639BFF), cgColor(0x8B7BFF)] as CFArray,
+        colors: [
+            cgColor(0x5EA6FF, alpha: 0.30),
+            cgColor(0x4570E8, alpha: 0.10),
+            cgColor(0x4570E8, alpha: 0.0)
+        ] as CFArray,
         locations: [0.0, 0.52, 1.0]
     )!
-    ctx.drawLinearGradient(wingGrad, start: CGPoint(x: 450, y: 280), end: CGPoint(x: 740, y: 745), options: [])
+    ctx.drawRadialGradient(
+        haloGrad,
+        startCenter: CGPoint(x: 524, y: 512),
+        startRadius: 20,
+        endCenter: CGPoint(x: 524, y: 512),
+        endRadius: 340,
+        options: [.drawsBeforeStartLocation]
+    )
+
+    // 2. Unified Sculptural Geometric "K" Monogram (3 tactile overlapping planes)
+    let strokeW: CGFloat = 104
+    let stemTop = CGPoint(x: 344, y: 314)
+    let stemBot = CGPoint(x: 344, y: 710)
+    let junction = CGPoint(x: 412, y: 518)
+    let upperEnd = CGPoint(x: 684, y: 314)
+    let lowerStart = CGPoint(x: 468, y: 484)
+    let lowerEnd = CGPoint(x: 686, y: 710)
+
+    let stemPath = makeCapsulePath(from: stemTop, to: stemBot, width: strokeW)
+    let lowerLegPath = makeCapsulePath(from: lowerStart, to: lowerEnd, width: strokeW)
+    let upperArmPath = makeCapsulePath(from: junction, to: upperEnd, width: strokeW)
+
+    // Layer 1 (Back): Lower diagonal leg
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -22 * scale), blur: 38 * scale, color: cgColor(0x040710, alpha: 0.60))
+    ctx.setFillColor(cgColor(0x3B72F6, alpha: 1.0))
+    ctx.addPath(lowerLegPath)
+    ctx.fillPath()
     ctx.restoreGState()
 
-    // 7. Subtle focal dot
-    ctx.setFillColor(cgColor(0xEAF2FF, alpha: 0.35))
-    ctx.fillEllipse(in: CGRect(x: 498, y: 498, width: 28, height: 28))
+    ctx.saveGState()
+    ctx.addPath(lowerLegPath)
+    ctx.clip()
+    let legGrad = CGGradient(
+        colorsSpace: colorSpace,
+        colors: [
+            cgColor(0x2F66E8),
+            cgColor(0x4F84FF),
+            cgColor(0x72AAFF)
+        ] as CFArray,
+        locations: [0.0, 0.50, 1.0]
+    )!
+    ctx.drawLinearGradient(legGrad, start: CGPoint(x: 440, y: 460), end: CGPoint(x: 720, y: 745), options: [])
+    ctx.addPath(lowerLegPath)
+    ctx.setStrokeColor(cgColor(0xB8DCFF, alpha: 0.40))
+    ctx.setLineWidth(4.5)
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    // Layer 2 (Middle): Upper diagonal arm (casts crisp soft shadow onto lower leg)
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -18 * scale), blur: 30 * scale, color: cgColor(0x050C20, alpha: 0.54))
+    ctx.setFillColor(cgColor(0x7CC4FF, alpha: 1.0))
+    ctx.addPath(upperArmPath)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.addPath(upperArmPath)
+    ctx.clip()
+    let upperGrad = CGGradient(
+        colorsSpace: colorSpace,
+        colors: [
+            cgColor(0xD2EFFF),
+            cgColor(0x7EC3FF),
+            cgColor(0x4A8DFF)
+        ] as CFArray,
+        locations: [0.0, 0.48, 1.0]
+    )!
+    ctx.drawLinearGradient(upperGrad, start: CGPoint(x: 720, y: 270), end: CGPoint(x: 380, y: 565), options: [])
+    ctx.addPath(upperArmPath)
+    ctx.setStrokeColor(cgColor(0xEFF9FF, alpha: 0.70))
+    ctx.setLineWidth(4.5)
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    // Layer 3 (Front): Left Vertical Stem (Platinum-Pearl Satin Pillar)
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 10 * scale, height: -18 * scale), blur: 32 * scale, color: cgColor(0x060C18, alpha: 0.50))
+    ctx.setFillColor(cgColor(0xFFFFFF, alpha: 1.0))
+    ctx.addPath(stemPath)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.addPath(stemPath)
+    ctx.clip()
+    let pillarGrad = CGGradient(
+        colorsSpace: colorSpace,
+        colors: [
+            cgColor(0xFFFFFF),
+            cgColor(0xEFF4FD),
+            cgColor(0xCBD7EA)
+        ] as CFArray,
+        locations: [0.0, 0.55, 1.0]
+    )!
+    ctx.drawLinearGradient(pillarGrad, start: CGPoint(x: 295, y: 260), end: CGPoint(x: 395, y: 760), options: [])
+    ctx.addPath(stemPath)
+    ctx.setStrokeColor(cgColor(0xFFFFFF, alpha: 0.78))
+    ctx.setLineWidth(4.5)
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    ctx.restoreGState() // end squircle clip
+
+    // 3. Crisp Apple-style top-lit specular inner bevel on the squircle
+    let innerRect = sqRect.insetBy(dx: 2.0, dy: 2.0)
+    let innerPath = makeSquirclePath(in: innerRect, radius: sqRadius - 2.0)
+    ctx.saveGState()
+    let stroked = innerPath.copy(strokingWithWidth: 4.0, lineCap: .round, lineJoin: .round, miterLimit: 10)
+    ctx.addPath(stroked)
+    ctx.clip()
+    let rimGrad = CGGradient(
+        colorsSpace: colorSpace,
+        colors: [
+            cgColor(0xFFFFFF, alpha: 0.38),
+            cgColor(0xD8E8FF, alpha: 0.152),
+            cgColor(0xFFFFFF, alpha: 0.10),
+            cgColor(0x88B4FF, alpha: 0.15)
+        ] as CFArray,
+        locations: [0.0, 0.28, 0.72, 1.0]
+    )!
+    ctx.drawLinearGradient(
+        rimGrad,
+        start: CGPoint(x: sqRect.midX, y: sqRect.minY),
+        end: CGPoint(x: sqRect.midX, y: sqRect.maxY),
+        options: []
+    )
+    ctx.restoreGState()
+
+    // Outer 1.5px dark hairline for crisp edge separation on light wallpapers
+    ctx.saveGState()
+    ctx.addPath(makeSquirclePath(in: sqRect.insetBy(dx: 0.75, dy: 0.75), radius: sqRadius - 0.75))
+    ctx.setStrokeColor(cgColor(0x060910, alpha: 0.45))
+    ctx.setLineWidth(1.5)
+    ctx.strokePath()
+    ctx.restoreGState()
 
     guard let cgImage = ctx.makeImage() else {
         fputs("Failed to create CGImage\n", stderr)

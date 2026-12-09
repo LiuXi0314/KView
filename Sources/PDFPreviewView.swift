@@ -1487,9 +1487,7 @@ private struct PDFKitRepresentable: NSViewRepresentable {
         pdfView.activeTool = activeTool
         pdfView.activeColor = activeColor
         pdfView.viewerModel = model
-        pdfView.backgroundColor = theme.isDark
-            ? NSColor(red: 0.149, green: 0.165, blue: 0.196, alpha: 1.0)
-            : NSColor(red: 0.960, green: 0.965, blue: 0.975, alpha: 1.0)
+        pdfView.backgroundColor = theme.palette.nsPDFBg
 
         context.coordinator.pdfView = pdfView
         model.pdfView = pdfView
@@ -1512,9 +1510,7 @@ private struct PDFKitRepresentable: NSViewRepresentable {
         pdfView.activeColor = activeColor
         model.pdfView = pdfView
 
-        pdfView.backgroundColor = theme.isDark
-            ? NSColor(red: 0.149, green: 0.165, blue: 0.196, alpha: 1.0)
-            : NSColor(red: 0.960, green: 0.965, blue: 0.975, alpha: 1.0)
+        pdfView.backgroundColor = theme.palette.nsPDFBg
 
         let desiredMode: PDFDisplayMode = isContinuous ? .singlePageContinuous : .singlePage
         if pdfView.displayMode != desiredMode {

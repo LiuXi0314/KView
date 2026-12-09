@@ -91,7 +91,7 @@ enum FileKind: Equatable {
     }
 
     var supportsSplitPreview: Bool {
-        isMarkdown || isStructuredTree
+        isMarkdown || isCode
     }
 
     static func detect(for url: URL?) -> FileKind {
@@ -174,13 +174,21 @@ struct DocumentTab: Identifiable, Equatable {
     let id: UUID
     var fileURL: URL?
     var fileKind: FileKind
-    var text: String
+    var text: String {
+        didSet {
+            if oldValue != text {
+                textVersion &+= 1
+            }
+        }
+    }
+    var textVersion: Int = 0
     var isDirty: Bool
     var scrollFraction: Double
     var imageZoom: Double
     var imageFitToWindow: Bool
     var lastKnownModDate: Date?
     var reloadVersion: Int
+    var externalReloadVersion: Int
 
     init(
         id: UUID = UUID(),
@@ -192,7 +200,8 @@ struct DocumentTab: Identifiable, Equatable {
         imageZoom: Double = 1.0,
         imageFitToWindow: Bool = true,
         lastKnownModDate: Date? = nil,
-        reloadVersion: Int = 0
+        reloadVersion: Int = 0,
+        externalReloadVersion: Int = 0
     ) {
         self.id = id
         self.fileURL = fileURL
@@ -204,11 +213,29 @@ struct DocumentTab: Identifiable, Equatable {
         self.imageFitToWindow = imageFitToWindow
         self.lastKnownModDate = lastKnownModDate
         self.reloadVersion = reloadVersion
+        self.externalReloadVersion = externalReloadVersion
     }
 
     var displayName: String {
         fileURL?.lastPathComponent ?? "未命名"
     }
+}
+
+struct ExternalDiffHint: Equatable {
+    let tabID: UUID
+    let line: Int
+    let isAboveViewport: Bool
+    let changedCount: Int
+}
+
+struct CopyRichTextRequest: Equatable {
+    let id: UUID = UUID()
+    let forceLightPublishTheme: Bool
+}
+
+struct CopyAICitationRequest: Equatable {
+    let id: UUID = UUID()
+    let includeSnippet: Bool
 }
 
 @MainActor
@@ -219,27 +246,36 @@ final class AppState: ObservableObject {
         didSet {
             if rootFolderURL != oldValue {
                 restartDirectoryWatcher()
+                sidebarStore.setRoot(rootFolderURL)
             }
         }
     }
-    @Published var sidebarNodes: [FileNode] = []
+    let sidebarStore = SidebarStore()
     @Published var isSidebarVisible: Bool = true
-    @Published var sidebarTab: SidebarTab = .files
-    @Published var sidebarFilterQuery: String = ""
+    @Published var sidebarSearchFocusID: UUID = UUID()
+    @Published var isOutlinePinned: Bool = false
+    @Published var activeOutlineHeadingID: Int? = nil
     @Published var isQuickOpenVisible: Bool = false
-    @Published var viewMode: ViewMode = .split
+    @Published var viewMode: ViewMode = .previewOnly
+    private var autoSwitchedForBlankDraft: Bool = false
     @Published var formatRequestID: UUID = UUID()
     @Published var pendingFormatAction: EditorFormatAction?
     @Published var statusMessage: String?
     @Published var isDropTargeted: Bool = false
-    @Published var collapsedFolders: Set<URL> = []
     @Published var isWidthPopoverPresented: Bool = false
     @Published var isZoomPopoverPresented: Bool = false
     @Published var outlineJumpTargetRange: NSRange? = nil
     @Published var outlineJumpHeadingIndex: Int = 0
     @Published var outlineJumpRequestID: UUID = UUID()
+    @Published var previewJumpLine: Int? = nil
+    @Published var previewJumpAnchor: String? = nil
+    @Published var previewJumpHighlightTerm: String? = nil
+    @Published var previewJumpRequestID: UUID = UUID()
+    @Published var externalDiffHint: ExternalDiffHint? = nil
     @Published var exportPDFRequestID: UUID? = nil
     @Published var exportHTMLRequestID: UUID? = nil
+    @Published var copyRichTextRequest: CopyRichTextRequest? = nil
+    @Published var copyAICitationRequest: CopyAICitationRequest? = nil
     @Published var isFindBarVisible: Bool = false
     @Published var isReplaceVisible: Bool = false
     @Published var findQuery: String = "" {
@@ -254,6 +290,7 @@ final class AppState: ObservableObject {
     }
     @Published var findMatchRanges: [NSRange] = []
     @Published var findCurrentIndex: Int = 0
+    @Published var findRegexError: String? = nil
     @Published var findJumpRequestID: UUID = UUID()
     @Published var findFocusRequestID: UUID = UUID()
     @Published var sortJSONKeysOnFormat: Bool = false {
@@ -265,14 +302,21 @@ final class AppState: ObservableObject {
             applyAppAppearance()
         }
     }
-    @Published var isFullPreviewWidth: Bool = true {
+    @Published var isFullPreviewWidth: Bool = false {
         didSet { UserDefaults.standard.set(isFullPreviewWidth, forKey: "kview.isFullPreviewWidth") }
     }
-    @Published var previewMaxWidth: Double = 1120 {
+    @Published var previewMaxWidth: Double = 960 {
         didSet { UserDefaults.standard.set(previewMaxWidth, forKey: "kview.previewMaxWidth") }
     }
     @Published var previewZoom: Double = 1.0 {
         didSet { UserDefaults.standard.set(previewZoom, forKey: "kview.previewZoom") }
+    }
+    static let defaultSidebarWidth: Double = 240
+    static let minSidebarWidth: Double = 180
+    static let maxSidebarWidth: Double = 480
+
+    @Published var sidebarWidth: Double = AppState.defaultSidebarWidth {
+        didSet { UserDefaults.standard.set(sidebarWidth, forKey: "kview.sidebarWidth") }
     }
     @Published var showLineNumbers: Bool = false {
         didSet { UserDefaults.standard.set(showLineNumbers, forKey: "kview.showLineNumbers") }
@@ -285,9 +329,19 @@ final class AppState: ObservableObject {
 
     private var pdfDocuments: [UUID: PDFDocument] = [:]
     private var statusClearTask: Task<Void, Never>?
-    private var sidebarScanTask: Task<Void, Never>?
     private var directoryWatcher: DirectoryWatcher?
     private var appActiveObserver: NSObjectProtocol?
+
+    private struct MetricsCacheKey: Equatable {
+        let tabID: UUID
+        let textVersion: Int
+        let fileKind: FileKind
+    }
+    private var cachedOutlineKey: MetricsCacheKey?
+    private var cachedOutline: [HeadingItem] = []
+    private var cachedCountsKey: MetricsCacheKey?
+    private var cachedCounts: (words: Int, lines: Int, chars: Int) = (0, 0, 0)
+    private var outlineSpySuppressUntil: Date = .distantPast
 
     init() {
         let initial = DocumentTab(fileURL: nil, fileKind: .markdown, text: AppState.welcomeMarkdown)
@@ -315,6 +369,10 @@ final class AppState: ObservableObject {
         if defaults.object(forKey: "kview.showLineNumbers") != nil {
             self.showLineNumbers = defaults.bool(forKey: "kview.showLineNumbers")
         }
+        let savedSidebarWidth = defaults.double(forKey: "kview.sidebarWidth")
+        if savedSidebarWidth >= AppState.minSidebarWidth && savedSidebarWidth <= AppState.maxSidebarWidth {
+            self.sidebarWidth = savedSidebarWidth
+        }
 
         appActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -322,7 +380,7 @@ final class AppState: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleAutoRefresh()
+                self?.reloadUnmodifiedOpenTabs()
             }
         }
     }
@@ -335,13 +393,23 @@ final class AppState: ObservableObject {
     }
 
     func toggleTheme() {
-        theme = theme.isDark ? .light : .dark
-        showToast("已切换为\(theme.label)模式")
+        setTheme(theme.next)
+    }
+
+    func setTheme(_ newTheme: AppTheme) {
+        guard theme != newTheme else { return }
+        theme = newTheme
+        showToast("已切换为\(newTheme.label)主题")
     }
 
     func toggleLineNumbers() {
         showLineNumbers.toggle()
         showToast(showLineNumbers ? "已显示行号" : "已隐藏行号")
+    }
+
+    func resetSidebarWidth() {
+        sidebarWidth = AppState.defaultSidebarWidth
+        showToast("侧边栏宽度已重置为默认 (\(Int(AppState.defaultSidebarWidth))px)")
     }
 
     func applyAppAppearance() {
@@ -409,21 +477,30 @@ final class AppState: ObservableObject {
     func selectTab(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         activeTabID = id
+        activeOutlineHeadingID = nil
+        if externalDiffHint?.tabID != id {
+            externalDiffHint = nil
+        }
         if isFindBarVisible {
             recomputeFindMatches(resetIndex: true)
         }
     }
 
+    func setUserViewMode(_ mode: ViewMode) {
+        autoSwitchedForBlankDraft = false
+        viewMode = mode
+    }
+
     func selectNextTab() {
         guard tabs.count > 1 else { return }
         let next = (activeTabIndex + 1) % tabs.count
-        activeTabID = tabs[next].id
+        selectTab(tabs[next].id)
     }
 
     func selectPreviousTab() {
         guard tabs.count > 1 else { return }
         let prev = (activeTabIndex - 1 + tabs.count) % tabs.count
-        activeTabID = tabs[prev].id
+        selectTab(tabs[prev].id)
     }
 
     func closeTab(_ id: UUID) {
@@ -436,8 +513,11 @@ final class AppState: ObservableObject {
         if tabs.count == 1 {
             let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
             tabs = [empty]
-            activeTabID = empty.id
-            if viewMode == .previewOnly { viewMode = .split }
+            selectTab(empty.id)
+            if viewMode == .previewOnly {
+                viewMode = .split
+                autoSwitchedForBlankDraft = true
+            }
             return
         }
 
@@ -445,7 +525,7 @@ final class AppState: ObservableObject {
         tabs.remove(at: idx)
         if wasActive {
             let newIndex = min(idx, tabs.count - 1)
-            activeTabID = tabs[newIndex].id
+            selectTab(tabs[newIndex].id)
         }
     }
 
@@ -498,16 +578,19 @@ final class AppState: ObservableObject {
         if tabs.isEmpty {
             let empty = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
             tabs = [empty]
-            activeTabID = empty.id
-            if viewMode == .previewOnly { viewMode = .split }
+            selectTab(empty.id)
+            if viewMode == .previewOnly {
+                viewMode = .split
+                autoSwitchedForBlankDraft = true
+            }
             showToast("已关闭全部标签页")
             return
         }
         if !tabs.contains(where: { $0.id == activeTabID }) {
             if let preferred = fallbackActiveID, tabs.contains(where: { $0.id == preferred }) {
-                activeTabID = preferred
+                selectTab(preferred)
             } else {
-                activeTabID = tabs.last!.id
+                selectTab(tabs.last!.id)
             }
         }
         showToast("已关闭 \(idsToRemove.count) 个标签页")
@@ -553,9 +636,14 @@ final class AppState: ObservableObject {
     // MARK: - Outline (TOC), Quick Open & Sidebar File Management
 
     var outlineHeadings: [HeadingItem] {
-        guard currentFileKind.isMarkdown, !text.isEmpty else { return [] }
+        let tab = activeTab
+        guard tab.fileKind.isMarkdown, !tab.text.isEmpty else { return [] }
+        let key = MetricsCacheKey(tabID: tab.id, textVersion: tab.textVersion, fileKind: tab.fileKind)
+        if cachedOutlineKey == key {
+            return cachedOutline
+        }
         var items: [HeadingItem] = []
-        let nsText = text as NSString
+        let nsText = tab.text as NSString
         var idx = 0
         var lineNum = 1
         var inFence = false
@@ -597,24 +685,52 @@ final class AppState: ObservableObject {
             if next <= idx { break }
             idx = next
         }
+        cachedOutlineKey = key
+        cachedOutline = items
         return items
     }
 
     func jumpToHeading(_ item: HeadingItem) {
+        outlineSpySuppressUntil = Date().addingTimeInterval(0.45)
+        activeOutlineHeadingID = item.id
         outlineJumpTargetRange = item.range
         outlineJumpHeadingIndex = item.id
         outlineJumpRequestID = UUID()
     }
 
-    func toggleOutlineTab() {
-        if !isSidebarVisible {
-            isSidebarVisible = true
-            sidebarTab = .outline
-        } else if sidebarTab == .outline {
-            sidebarTab = .files
-        } else {
-            sidebarTab = .outline
+    func updateActiveHeadingFromPreview(index: Int) {
+        guard Date() >= outlineSpySuppressUntil else { return }
+        let headings = outlineHeadings
+        guard index >= 0 && index < headings.count else { return }
+        let targetID = headings[index].id
+        if activeOutlineHeadingID != targetID {
+            activeOutlineHeadingID = targetID
         }
+    }
+
+    func updateActiveHeadingFromEditor(charOffset: Int) {
+        guard Date() >= outlineSpySuppressUntil else { return }
+        let headings = outlineHeadings
+        guard !headings.isEmpty else { return }
+        var matchedID = headings[0].id
+        for h in headings {
+            if h.range.location <= charOffset + 24 {
+                matchedID = h.id
+            } else {
+                break
+            }
+        }
+        if activeOutlineHeadingID != matchedID {
+            activeOutlineHeadingID = matchedID
+        }
+    }
+
+    func toggleOutlineTab() {
+        guard currentFileKind.isMarkdown else {
+            showToast("大纲仅支持 Markdown 文档")
+            return
+        }
+        isOutlinePinned.toggle()
     }
 
     func openQuickOpen() {
@@ -626,40 +742,7 @@ final class AppState: ObservableObject {
     }
 
     var allSidebarFiles: [FileNode] {
-        var result: [FileNode] = []
-        func walk(_ nodes: [FileNode]) {
-            for n in nodes {
-                if n.isDirectory {
-                    if let c = n.children { walk(c) }
-                } else {
-                    result.append(n)
-                }
-            }
-        }
-        walk(sidebarNodes)
-        return result
-    }
-
-    var filteredSidebarNodes: [FileNode] {
-        let q = sidebarFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return sidebarNodes }
-        func filter(_ nodes: [FileNode]) -> [FileNode] {
-            var out: [FileNode] = []
-            for n in nodes {
-                if n.isDirectory {
-                    let matchedChildren = filter(n.children ?? [])
-                    if n.name.lowercased().contains(q) || !matchedChildren.isEmpty {
-                        var copy = n
-                        copy.children = matchedChildren.isEmpty ? n.children : matchedChildren
-                        out.append(copy)
-                    }
-                } else if n.name.lowercased().contains(q) {
-                    out.append(n)
-                }
-            }
-            return out
-        }
-        return filter(sidebarNodes)
+        sidebarStore.allKnownFiles
     }
 
     func relativePath(for url: URL) -> String {
@@ -774,7 +857,7 @@ final class AppState: ObservableObject {
             showToast("当前文件不支持导出 PDF")
             return
         }
-        if viewMode == .editorOnly { viewMode = .split }
+        if viewMode == .editorOnly { viewMode = .previewOnly }
         exportPDFRequestID = UUID()
     }
 
@@ -783,8 +866,116 @@ final class AppState: ObservableObject {
             showToast("当前文件不支持导出 HTML")
             return
         }
-        if viewMode == .editorOnly { viewMode = .split }
+        if viewMode == .editorOnly { viewMode = .previewOnly }
         exportHTMLRequestID = UUID()
+    }
+
+    func copyPreviewAsRichText(forceLightPublishTheme: Bool = true) {
+        guard currentFileKind.isMarkdown else {
+            showToast("仅 Markdown 文档支持复制为富文本")
+            return
+        }
+        if viewMode == .editorOnly {
+            viewMode = .previewOnly
+        }
+        copyRichTextRequest = CopyRichTextRequest(forceLightPublishTheme: forceLightPublishTheme)
+    }
+
+    func copyAICitation(includeSnippet: Bool = false) {
+        guard !currentFileKind.isBinaryMedia else {
+            showToast("当前文件类型不支持复制行号引用")
+            return
+        }
+        if viewMode == .editorOnly {
+            copyEditorSelectionAICitation(includeSnippet: includeSnippet)
+            return
+        }
+        copyAICitationRequest = CopyAICitationRequest(includeSnippet: includeSnippet)
+    }
+
+    func formatAICitationPayload(startLine: Int, endLine: Int, snippet: String, includeSnippet: Bool) -> String {
+        let pathLabel: String
+        if let url = currentFileURL {
+            pathLabel = relativePath(for: url)
+        } else {
+            pathLabel = displayFileName
+        }
+        let sLine = max(1, startLine)
+        let eLine = max(sLine, endLine)
+        let ref = (sLine == eLine) ? "@\(pathLabel)#L\(sLine)" : "@\(pathLabel)#L\(sLine)-L\(eLine)"
+        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        if includeSnippet && !trimmed.isEmpty {
+            let quoted = trimmed
+                .components(separatedBy: .newlines)
+                .map { "> \($0)" }
+                .joined(separator: "\n")
+            return "\(ref)\n\(quoted)"
+        }
+        return ref
+    }
+
+    private func copyEditorSelectionAICitation(includeSnippet: Bool) {
+        let totalLines = max(1, lineCount)
+        let payload = formatAICitationPayload(startLine: 1, endLine: totalLines, snippet: "", includeSnippet: includeSnippet)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(payload, forType: .string)
+        showToast("已复制 AI 引用：\(payload.components(separatedBy: .newlines).first ?? payload)")
+    }
+
+    func activateFullTextSearch() {
+        if !isSidebarVisible {
+            isSidebarVisible = true
+        }
+        sidebarStore.searchScope = .fullText
+        sidebarSearchFocusID = UUID()
+    }
+
+    func jumpToLine(_ line: Int, highlightTerm: String? = nil) {
+        let clamped = max(1, line)
+        let range = characterRange(forLine: clamped, in: text)
+        outlineJumpTargetRange = range
+        outlineJumpRequestID = UUID()
+        previewJumpLine = clamped
+        previewJumpAnchor = nil
+        previewJumpHighlightTerm = highlightTerm
+        previewJumpRequestID = UUID()
+    }
+
+    func jumpToAnchor(_ anchor: String) {
+        previewJumpLine = nil
+        previewJumpAnchor = anchor
+        previewJumpHighlightTerm = nil
+        previewJumpRequestID = UUID()
+    }
+
+    func jumpToExternalDiff() {
+        guard let hint = externalDiffHint, hint.tabID == activeTabID else { return }
+        let targetLine = hint.line
+        externalDiffHint = nil
+        jumpToLine(targetLine)
+    }
+
+    private func characterRange(forLine targetLine: Int, in source: String) -> NSRange {
+        let nsText = source as NSString
+        guard nsText.length > 0 else { return NSRange(location: 0, length: 0) }
+        var idx = 0
+        var curLine = 1
+        while idx < nsText.length {
+            let lineRange = nsText.lineRange(for: NSRange(location: idx, length: 0))
+            if curLine == targetLine {
+                var cleanLen = lineRange.length
+                while cleanLen > 0 {
+                    let ch = nsText.character(at: lineRange.location + cleanLen - 1)
+                    if ch == 10 || ch == 13 { cleanLen -= 1 } else { break }
+                }
+                return NSRange(location: lineRange.location, length: cleanLen)
+            }
+            curLine += 1
+            let next = NSMaxRange(lineRange)
+            if next <= idx { break }
+            idx = next
+        }
+        return NSRange(location: nsText.length, length: 0)
     }
 
     func pdfDocument(for tabID: UUID, url: URL) -> PDFDocument? {
@@ -924,34 +1115,48 @@ final class AppState: ObservableObject {
 
     // MARK: - Counts & Editing
 
-    var wordCount: Int {
-        let current = text
-        var count = 0
+    private var documentCounts: (words: Int, lines: Int, chars: Int) {
+        let tab = activeTab
+        let key = MetricsCacheKey(tabID: tab.id, textVersion: tab.textVersion, fileKind: tab.fileKind)
+        if cachedCountsKey == key {
+            return cachedCounts
+        }
+        let current = tab.text
+        if current.isEmpty {
+            let empty = (0, 0, 0)
+            cachedCountsKey = key
+            cachedCounts = empty
+            return empty
+        }
+        var words = 0
+        var lines = 1
         var inLatinWord = false
         for scalar in current.unicodeScalars {
-            if scalar.value >= 0x4E00 && scalar.value <= 0x9FFF {
-                count += 1
+            let v = scalar.value
+            if v == 10 { // \n
+                lines += 1
+                inLatinWord = false
+            } else if v >= 0x4E00 && v <= 0x9FFF {
+                words += 1
                 inLatinWord = false
             } else if CharacterSet.alphanumerics.contains(scalar) {
                 if !inLatinWord {
-                    count += 1
+                    words += 1
                     inLatinWord = true
                 }
             } else {
                 inLatinWord = false
             }
         }
-        return count
+        let result = (words, lines, current.count)
+        cachedCountsKey = key
+        cachedCounts = result
+        return result
     }
 
-    var lineCount: Int {
-        if text.isEmpty { return 0 }
-        return text.components(separatedBy: .newlines).count
-    }
-
-    var characterCount: Int {
-        text.count
-    }
+    var wordCount: Int { documentCounts.words }
+    var lineCount: Int { documentCounts.lines }
+    var characterCount: Int { documentCounts.chars }
 
     func updateText(_ newValue: String) {
         let idx = activeTabIndex
@@ -995,6 +1200,7 @@ final class AppState: ObservableObject {
         guard isFindBarVisible, !findQuery.isEmpty, !currentFileKind.isBinaryMedia else {
             findMatchRanges = []
             findCurrentIndex = 0
+            findRegexError = nil
             return
         }
         let source = text
@@ -1004,15 +1210,20 @@ final class AppState: ObservableObject {
 
         if findUseRegex {
             let opts: NSRegularExpression.Options = findCaseSensitive ? [] : [.caseInsensitive]
-            if let regex = try? NSRegularExpression(pattern: findQuery, options: opts) {
+            do {
+                let regex = try NSRegularExpression(pattern: findQuery, options: opts)
+                findRegexError = nil
                 regex.enumerateMatches(in: source, options: [], range: fullRange) { m, _, stop in
                     if let r = m?.range, r.length > 0 {
                         matches.append(r)
                         if matches.count >= 5000 { stop.pointee = true }
                     }
                 }
+            } catch {
+                findRegexError = "正则无效"
             }
         } else {
+            findRegexError = nil
             let opts: NSString.CompareOptions = findCaseSensitive ? [] : [.caseInsensitive]
             var searchRange = fullRange
             while searchRange.location < nsSource.length && matches.count < 5000 {
@@ -1185,9 +1396,10 @@ final class AppState: ObservableObject {
     func newDocument() {
         let newTab = DocumentTab(fileURL: nil, fileKind: .markdown, text: "")
         tabs.append(newTab)
-        activeTabID = newTab.id
+        selectTab(newTab.id)
         if viewMode == .previewOnly {
             viewMode = .split
+            autoSwitchedForBlankDraft = true
         }
         showToast("已新建空标签页")
     }
@@ -1216,9 +1428,10 @@ final class AppState: ObservableObject {
                 } else {
                     tabs.append(newTab)
                 }
-                activeTabID = newTab.id
+                selectTab(newTab.id)
                 if newTab.fileKind.supportsSplitPreview && viewMode == .previewOnly {
                     viewMode = .split
+                    autoSwitchedForBlankDraft = true
                 }
                 let parent = url.deletingLastPathComponent()
                 if rootFolderURL == nil {
@@ -1257,18 +1470,103 @@ final class AppState: ObservableObject {
     }
 
     func handleOpen(url: URL) {
+        if url.scheme?.lowercased() == "kview" {
+            handleCustomSchemeURL(url)
+            return
+        }
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
-        if isDir.boolValue {
-            openFolder(url: url)
-        } else {
-            openFile(url: url)
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
+            if isDir.boolValue {
+                openFolder(url: url)
+            } else {
+                openFile(url: url)
+            }
+            return
+        }
+        // Support CLI file.md:42 syntax if passed as a file URL string
+        let rawPath = url.path
+        if let colonRange = rawPath.range(of: #":(\d+)(?::\d+)?$"#, options: .regularExpression) {
+            let cleanPath = String(rawPath[..<colonRange.lowerBound])
+            let lineDigits = rawPath[colonRange].dropFirst().split(separator: ":").first.flatMap { Int($0) }
+            if FileManager.default.fileExists(atPath: cleanPath, isDirectory: &isDir), !isDir.boolValue {
+                openFile(url: URL(fileURLWithPath: cleanPath), targetLine: lineDigits)
+            }
         }
     }
 
-    func openFile(url: URL) {
-        if let existing = tabs.first(where: { $0.fileURL == url }) {
-            activeTabID = existing.id
+    func handleCustomSchemeURL(_ url: URL) {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        let items = comps.queryItems ?? []
+        guard let rawPath = items.first(where: { $0.name == "path" })?.value, !rawPath.isEmpty else { return }
+        let line = items.first(where: { $0.name == "line" })?.value.flatMap { Int($0) }
+        let anchor = items.first(where: { $0.name == "anchor" })?.value
+        let targetURL = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir) else {
+            showToast("未找到路径：\(rawPath)")
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        if isDir.boolValue {
+            openFolder(url: targetURL)
+        } else {
+            openFile(url: targetURL, targetLine: line, headingAnchor: anchor)
+        }
+    }
+
+    func openRelativeLink(_ rawHref: String) {
+        let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed.hasPrefix("#") {
+            let anchor = String(trimmed.dropFirst()).removingPercentEncoding ?? String(trimmed.dropFirst())
+            jumpToAnchor(anchor)
+            return
+        }
+        guard let baseDir = currentFileURL?.deletingLastPathComponent() ?? rootFolderURL else { return }
+
+        let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        var relPath = String(parts[0]).removingPercentEncoding ?? String(parts[0])
+        let anchorPart: String? = parts.count > 1 ? (String(parts[1]).removingPercentEncoding ?? String(parts[1])) : nil
+
+        var targetLine: Int? = nil
+        if let anchor = anchorPart, let lineMatch = anchor.range(of: #"^L(\d+)"#, options: .regularExpression) {
+            targetLine = Int(anchor[lineMatch].dropFirst())
+        } else if let colonRange = relPath.range(of: #":(\d+)$"#, options: .regularExpression) {
+            targetLine = Int(relPath[colonRange].dropFirst())
+            relPath = String(relPath[..<colonRange.lowerBound])
+        }
+
+        let resolved = URL(fileURLWithPath: relPath, relativeTo: baseDir).standardizedFileURL
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) {
+            if isDir.boolValue {
+                openFolder(url: resolved)
+            } else {
+                openFile(
+                    url: resolved,
+                    targetLine: targetLine,
+                    headingAnchor: targetLine == nil ? anchorPart : nil
+                )
+            }
+        } else {
+            showToast("未找到关联文件：\(relPath)")
+        }
+    }
+
+    func openFile(
+        url rawURL: URL,
+        targetLine: Int? = nil,
+        headingAnchor: String? = nil,
+        highlightTerm: String? = nil
+    ) {
+        let url = rawURL.standardizedFileURL
+        if autoSwitchedForBlankDraft {
+            viewMode = .previewOnly
+            autoSwitchedForBlankDraft = false
+        }
+        if let existing = tabs.first(where: { $0.fileURL?.standardizedFileURL == url }) {
+            selectTab(existing.id)
+            schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
             return
         }
 
@@ -1307,30 +1605,51 @@ final class AppState: ObservableObject {
         } else {
             tabs.append(newTab)
         }
-        activeTabID = newTab.id
-        if newTab.fileKind.isStructuredTree && viewMode == .editorOnly {
-            viewMode = .split
+        selectTab(newTab.id)
+        if newTab.fileKind.supportsSplitPreview && viewMode == .editorOnly {
+            viewMode = .previewOnly
         }
+        schedulePostOpenJump(targetLine: targetLine, headingAnchor: headingAnchor, highlightTerm: highlightTerm)
 
-        let parent = url.deletingLastPathComponent()
-        if rootFolderURL == nil || !url.path.hasPrefix(rootFolderURL!.path) {
+        let parent = url.deletingLastPathComponent().standardizedFileURL
+        let isInsideRoot: Bool = {
+            guard let rootPath = rootFolderURL?.standardizedFileURL.path else { return false }
+            let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            return url.path.hasPrefix(prefix)
+        }()
+        if !isInsideRoot {
             rootFolderURL = parent
-            refreshSidebar()
         }
         if kind.isPDF {
             showToast("预览 PDF \(url.lastPathComponent)")
         } else if kind.isImage {
             showToast("预览图片 \(url.lastPathComponent)")
-        } else {
+        } else if targetLine == nil && headingAnchor == nil {
             showToast("已打开 \(url.lastPathComponent)")
         }
     }
 
+    private func schedulePostOpenJump(targetLine: Int?, headingAnchor: String?, highlightTerm: String?) {
+        if let line = targetLine {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.jumpToLine(line, highlightTerm: highlightTerm)
+            }
+        } else if let anchor = headingAnchor, !anchor.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.jumpToAnchor(anchor)
+            }
+        }
+    }
+
     func openFolder(url: URL) {
-        rootFolderURL = url
+        let normalized = url.standardizedFileURL
         isSidebarVisible = true
-        refreshSidebar()
-        showToast("已打开目录 \(url.lastPathComponent)")
+        if rootFolderURL == normalized {
+            sidebarStore.refresh()
+        } else {
+            rootFolderURL = normalized
+        }
+        showToast("已打开目录 \(normalized.lastPathComponent)")
     }
 
     @discardableResult
@@ -1457,6 +1776,7 @@ final class AppState: ObservableObject {
                 }
                 tabs[idx].reloadVersion += 1
             } else if let updated = try? Self.readTextFile(at: url), updated != tabs[idx].text {
+                tabs[idx].externalReloadVersion &+= 1
                 tabs[idx].text = updated
                 if tabs[idx].id == activeTabID && isFindBarVisible {
                     recomputeFindMatches(resetIndex: false)
@@ -1466,98 +1786,28 @@ final class AppState: ObservableObject {
     }
 
     func refreshSidebar() {
-        sidebarScanTask?.cancel()
-        guard let root = rootFolderURL else {
-            if !sidebarNodes.isEmpty { sidebarNodes = [] }
-            return
-        }
-        sidebarScanTask = Task { [weak self] in
-            let nodes = await Task.detached(priority: .userInitiated) {
-                var budget = 2500
-                return Self.buildTree(at: root, depth: 0, remainingBudget: &budget)
-            }.value
-            if Task.isCancelled { return }
-            guard let self = self else { return }
-            if self.sidebarNodes != nodes {
-                self.sidebarNodes = nodes
-            }
-        }
-    }
-
-    nonisolated private static func buildTree(at directory: URL, depth: Int, remainingBudget: inout Int) -> [FileNode] {
-        guard depth < 6, remainingBudget > 0 else { return [] }
-        let fm = FileManager.default
-        let ignoredNames: Set<String> = [
-            ".git", ".build", ".swiftpm", "node_modules", ".DS_Store", "DerivedData", "Pods", "dist", "build", "__pycache__", ".venv"
-        ]
-
-        guard let items = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
-            options: []
-        ) else {
-            return []
-        }
-
-        var dirs: [FileNode] = []
-        var files: [FileNode] = []
-
-        for item in items {
-            if remainingBudget <= 0 { break }
-            let name = item.lastPathComponent
-            let lowerName = name.lowercased()
-            if ignoredNames.contains(name) || name.hasSuffix(".app") { continue }
-
-            let resourceValues = try? item.resourceValues(forKeys: [.isDirectoryKey])
-            let isDir = resourceValues?.isDirectory ?? false
-
-            if name.hasPrefix(".") {
-                if isDir || !FileKind.allowedHiddenFiles.contains(lowerName) {
-                    continue
-                }
-            }
-
-            if isDir {
-                let sub = buildTree(at: item, depth: depth + 1, remainingBudget: &remainingBudget)
-                if !sub.isEmpty {
-                    dirs.append(FileNode(id: item, url: item, name: name, isDirectory: true, children: sub))
-                }
-            } else {
-                let ext = item.pathExtension.lowercased()
-                let isSupported = FileKind.markdownExtensions.contains(ext)
-                    || FileKind.codeExtensions.contains(ext)
-                    || FileKind.imageExtensions.contains(ext)
-                    || FileKind.pdfExtensions.contains(ext)
-                    || FileKind.allowedExtensionlessNames.contains(lowerName)
-                    || FileKind.allowedHiddenFiles.contains(lowerName)
-                if isSupported {
-                    remainingBudget -= 1
-                    files.append(FileNode(id: item, url: item, name: name, isDirectory: false, children: nil))
-                }
-            }
-        }
-
-        dirs.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        files.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        return dirs + files
+        sidebarStore.refresh()
     }
 
     static let welcomeMarkdown = """
     # KView
 
-    极简 **macOS 原生 Markdown、JSON/XML 树视图、代码与图片预览编辑器**。
+    > [!NOTE] AI 时代的原生极速预览工作台
+    > 默认以 **纯预览模式（`⌘3`）** 与 **960px 舒适版心** 呈现文档；支持跨文档全文搜索（`⇧⌘F`）、AI 后台改写实时微光同步、右键复制 AI 行号引用（`⇧⌘C`）及一键复制公众号/飞书富文本。
 
     ## 常用快捷键
 
     | 操作 | 快捷键 | 说明 |
     | :--- | :--- | :--- |
-    | 新建空标签 / 关闭标签 | `⌘ T` / `⌘ W` | 顶部多标签自由切换（`⇧⌘[` / `⇧⌘]`） |
-    | 深色 / 浅色切换 | `⇧⌘ L` | 柔和 One Dark 与清透浅色无缝切换 |
-    | 代码格式化 | `⇧⌥ F` | 默认保持原键顺序，支持 `⌘ Z` 撤销 |
-    | JSON / XML 节点树 | `⌘ 1` / `⌘ 2` / `⌘ 3` | 支持节点展开/收起、搜索与路径复制 |
-    | 调节预览行宽 | `⌘ [` / `⌘ ]` / `⌘ 0` | 收窄 / 加宽 / 一键满宽 |
+    | 快速打开 / 全文检索 | `⌘ P` / `⇧⌘ F` | 秒搜 50,000 文件名或跨文档检索正文并跳行 |
+    | 视图切换 | `⌘ 1` / `⌘ 2` / `⌘ 3` | 源码编辑 / 双栏同步 / 纯预览（含代码首尾配对视图） |
+    | 复制 AI 行号引用 | `⇧⌘ C` | 选中预览内容一键复制 `@路径#L起-L止` 发给 AI |
+    | 护眼主题切换 | `⇧⌘ L` | 柔灰深色 / 柔白浅色 / 护眼暖纸三套配色循环切换 |
+    | 调节预览行宽 | `⌘ [` / `⌘ ]` / `⌘ 0` | 收窄 / 加宽 / 切换满宽（默认 960px） |
 
-    ## UML 类图预览（Mermaid & PlantUML）
+    ## 离线数学公式与全量图表引擎
+
+    内置零网络依赖的 TeX → 原生 MathML 公式渲染（例如注意力权重 $\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$）与 27 种 Mermaid / PlantUML 图表：
 
     ```mermaid
     classDiagram
@@ -1565,7 +1815,7 @@ final class AppState: ObservableObject {
             +String title
             +URL filePath
             +open() Bool
-            +save() Bool
+            +reloadFromAI() Void
         }
         class MarkdownDoc {
             +String rawText
