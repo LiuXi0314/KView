@@ -117,6 +117,18 @@ enum DiagramRenderers {
 
         let xml = new XMLSerializer().serializeToString(clone);
         xml = xml.replace(/var\((--[a-zA-Z0-9_-]+)\)/g, (_, vName) => resolveVar(vName, "#888888"));
+        if (document.documentElement.getAttribute("data-scheme") === "light") {
+          const nodeBg = resolveVar("--svg-node-bg", "#FFFFFF");
+          const laneBg = resolveVar("--svg-lane-bg", "#EEF2F8");
+          const titleTxt = resolveVar("--svg-title-text", "#1E293B");
+          const subTxt = resolveVar("--svg-sub-text", "#475569");
+          xml = xml
+            .replace(/fill="#(?:1C1F2B|1B1D26|1E212E|1B1D27|1C1E28)"/gi, `fill="${nodeBg}"`)
+            .replace(/fill="#232736"/gi, `fill="${laneBg}"`)
+            .replace(/fill="#13141A"/gi, `fill="${bgColor}"`)
+            .replace(/fill="#(?:E6E9F4|EEF0F8)"/gi, `fill="${titleTxt}"`)
+            .replace(/fill="#(?:C8CDD9|B7C5E8|A9B1D6|B6C2E8|8B96B8|9AA2BC)"/gi, `fill="${subTxt}"`);
+        }
         return { xml, width: Math.ceil(w), height: Math.ceil(h) };
       }
 

@@ -167,7 +167,53 @@ struct KViewApp: App {
                     .disabled(state.currentFileKind.isBinaryMedia)
             }
 
+            CommandMenu("格式") {
+                Button("格式化代码 / 文档（保持原顺序）") { state.formatCurrentCode(sortKeysOverride: false) }
+                    .keyboardShortcut("f", modifiers: [.shift, .option])
+
+                Button("格式化 JSON（按键名排序）") { state.formatCurrentCode(sortKeysOverride: true) }
+
+                Toggle("JSON 格式化默认按键名排序", isOn: $state.sortJSONKeysOnFormat)
+
+                Divider()
+
+                Button("加粗") { state.triggerFormat(.bold) }
+                    .keyboardShortcut("b", modifiers: .command)
+
+                Button("斜体") { state.triggerFormat(.italic) }
+                    .keyboardShortcut("i", modifiers: .command)
+
+                Button("行内代码") { state.triggerFormat(.inlineCode) }
+                    .keyboardShortcut("e", modifiers: .command)
+
+                Button("插入链接") { state.triggerFormat(.link) }
+                    .keyboardShortcut("k", modifiers: .command)
+
+                Button("二级标题") { state.triggerFormat(.heading) }
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
+            }
+
             CommandMenu("视图") {
+                Button(state.isPresenting ? "退出演示模式" : "演示模式") {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        state.togglePresentationMode()
+                    }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+
+                Menu("演示控制") {
+                    Button("幻灯片总览 (G)") { state.sendPresentationCommand(.toggleOverview) }
+                        .disabled(!state.isPresenting)
+                    Button("激光笔红点 (L)") { state.sendPresentationCommand(.toggleLaser) }
+                        .disabled(!state.isPresenting)
+                    Button("黑屏暂停 (B)") { state.sendPresentationCommand(.toggleBlackout) }
+                        .disabled(!state.isPresenting)
+                    Button("锁定演示控制栏") { state.sendPresentationCommand(.toggleHUDLock) }
+                        .disabled(!state.isPresenting)
+                }
+
+                Divider()
+
                 Button(state.isSidebarVisible ? "隐藏侧边栏" : "显示侧边栏") {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         state.isSidebarVisible.toggle()
@@ -194,16 +240,38 @@ struct KViewApp: App {
                 .keyboardShortcut("l", modifiers: [.command, .option])
 
                 Menu("外观主题") {
-                    ForEach(AppTheme.allCases) { item in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                state.setTheme(item)
+                    Toggle("跟随系统自动切换深浅", isOn: Binding(
+                        get: { state.followSystemAppearance },
+                        set: { state.setFollowSystemAppearance($0) }
+                    ))
+                    Divider()
+                    Section("深色主题") {
+                        ForEach(AppTheme.darkThemes) { item in
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    state.setTheme(item)
+                                }
+                            } label: {
+                                if state.theme == item {
+                                    Label("\(item.label) (\(item.subtitle))", systemImage: "checkmark")
+                                } else {
+                                    Label("\(item.label) (\(item.subtitle))", systemImage: item.iconName)
+                                }
                             }
-                        } label: {
-                            if state.theme == item {
-                                Label(item.label, systemImage: "checkmark")
-                            } else {
-                                Text(item.label)
+                        }
+                    }
+                    Section("浅色主题") {
+                        ForEach(AppTheme.lightThemes) { item in
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    state.setTheme(item)
+                                }
+                            } label: {
+                                if state.theme == item {
+                                    Label("\(item.label) (\(item.subtitle))", systemImage: "checkmark")
+                                } else {
+                                    Label("\(item.label) (\(item.subtitle))", systemImage: item.iconName)
+                                }
                             }
                         }
                     }
@@ -301,32 +369,13 @@ struct KViewApp: App {
 
                 Button("重置预览缩放 (100%)") { state.resetPreviewZoom() }
                     .keyboardShortcut("0", modifiers: [.command, .option])
-            }
-
-            CommandMenu("格式") {
-                Button("格式化代码 / 文档（保持原顺序）") { state.formatCurrentCode(sortKeysOverride: false) }
-                    .keyboardShortcut("f", modifiers: [.shift, .option])
-
-                Button("格式化 JSON（按键名排序）") { state.formatCurrentCode(sortKeysOverride: true) }
-
-                Toggle("JSON 格式化默认按键名排序", isOn: $state.sortJSONKeysOnFormat)
 
                 Divider()
 
-                Button("加粗") { state.triggerFormat(.bold) }
-                    .keyboardShortcut("b", modifiers: .command)
-
-                Button("斜体") { state.triggerFormat(.italic) }
-                    .keyboardShortcut("i", modifiers: .command)
-
-                Button("行内代码") { state.triggerFormat(.inlineCode) }
-                    .keyboardShortcut("e", modifiers: .command)
-
-                Button("插入链接") { state.triggerFormat(.link) }
-                    .keyboardShortcut("k", modifiers: .command)
-
-                Button("二级标题") { state.triggerFormat(.heading) }
-                    .keyboardShortcut("h", modifiers: [.command, .shift])
+                Button(state.isMainWindowFullscreen ? "退出全屏" : "进入全屏") {
+                    state.toggleNativeFullscreen()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .control])
             }
         }
     }

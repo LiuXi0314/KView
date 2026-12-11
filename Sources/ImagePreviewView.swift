@@ -144,6 +144,7 @@ struct ImagePreviewView: View {
     let url: URL
     @ObservedObject var state: AppState
     var slot: SplitPaneSlot = .primary
+    var isPresentation: Bool = false
     @StateObject private var loader = ImagePreviewLoader()
     @StateObject private var pinchState = PinchZoomState()
 
@@ -161,7 +162,8 @@ struct ImagePreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            if !isPresentation {
+                HStack(spacing: 10) {
                 Text(loader.asset?.pixelSizeText ?? (isSVG ? "矢量 SVG" : "加载中…"))
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(p.textSecondary)
@@ -237,8 +239,12 @@ struct ImagePreviewView: View {
                         Image(systemName: "minus.magnifyingglass")
                             .font(.system(size: 11.5))
                             .foregroundStyle(p.textSecondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help("缩小图片")
+                    .accessibilityLabel(Text("缩小图片"))
 
                     Slider(
                         value: Binding(
@@ -255,6 +261,7 @@ struct ImagePreviewView: View {
                     )
                     .frame(width: 96)
                     .tint(p.accent)
+                    .accessibilityLabel(Text("图片缩放滑块"))
 
                     Button {
                         state.focusSplitPane(slot)
@@ -266,8 +273,12 @@ struct ImagePreviewView: View {
                         Image(systemName: "plus.magnifyingglass")
                             .font(.system(size: 11.5))
                             .foregroundStyle(p.textSecondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help("放大图片")
+                    .accessibilityLabel(Text("放大图片"))
 
                     Text("\(Int(round(pane.imageZoom * 100)))%")
                         .font(.system(size: 11, design: .monospaced))
@@ -282,6 +293,7 @@ struct ImagePreviewView: View {
             Rectangle()
                 .fill(p.hairline)
                 .frame(height: 1)
+            }
 
             GeometryReader { geo in
                 ZStack {

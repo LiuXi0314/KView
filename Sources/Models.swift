@@ -43,6 +43,45 @@ enum EditorFormatAction: Equatable {
     case heading
 }
 
+enum PresentationSplitMode: String, CaseIterable, Identifiable {
+    case auto = "智能分页"
+    case hr = "按 --- 分页"
+    case heading = "按标题分页"
+    case continuous = "连续滚屏"
+
+    var id: String { rawValue }
+
+    var jsValue: String {
+        switch self {
+        case .auto: return "auto"
+        case .hr: return "hr"
+        case .heading: return "heading"
+        case .continuous: return "continuous"
+        }
+    }
+
+    var shortHint: String {
+        switch self {
+        case .auto: return "优先按 --- 分隔符，无则按 H1/H2"
+        case .hr: return "仅按 --- / *** / ___ 分页"
+        case .heading: return "按一级/二级标题分页"
+        case .continuous: return "大字号全屏连续滚屏串讲"
+        }
+    }
+}
+
+enum PresentationMenuAction: Equatable {
+    case toggleOverview
+    case toggleLaser
+    case toggleBlackout
+    case toggleHUDLock
+}
+
+struct PresentationMenuCommand: Equatable {
+    let id: UUID = UUID()
+    let action: PresentationMenuAction
+}
+
 enum FileKind: Equatable {
     case markdown
     case code(language: String)
@@ -447,8 +486,7 @@ final class AppState: ObservableObject {
     @Published var pendingFormatAction: EditorFormatAction?
     @Published var statusMessage: String?
     @Published var isDropTargeted: Bool = false
-    @Published var isWidthPopoverPresented: Bool = false
-    @Published var isZoomPopoverPresented: Bool = false
+    @Published var isTypographyPopoverPresented: Bool = false
     @Published var outlineJumpTargetRange: NSRange? = nil
     @Published var outlineJumpHeadingIndex: Int = 0
     @Published var outlineJumpRequestID: UUID = UUID()
@@ -512,10 +550,33 @@ final class AppState: ObservableObject {
     @Published var pdfSearchNextID: UUID = UUID()
     @Published var pdfSearchPrevID: UUID = UUID()
 
+    @Published var isPresenting: Bool = false
+    @Published var isThemePopoverPresented: Bool = false
+    @Published var followSystemAppearance: Bool = false {
+        didSet { UserDefaults.standard.set(followSystemAppearance, forKey: "kview.followSystemAppearance") }
+    }
+    @Published var preferredDarkTheme: AppTheme = .dark {
+        didSet { UserDefaults.standard.set(preferredDarkTheme.rawValue, forKey: "kview.preferredDarkTheme") }
+    }
+    @Published var preferredLightTheme: AppTheme = .light {
+        didSet { UserDefaults.standard.set(preferredLightTheme.rawValue, forKey: "kview.preferredLightTheme") }
+    }
+    @Published var isMainWindowKey: Bool = true
+    @Published var isMainWindowFullscreen: Bool = false
+    @Published var presentationCommand: PresentationMenuCommand? = nil
+    @Published var presentationSplitMode: PresentationSplitMode = .auto {
+        didSet { UserDefaults.standard.set(presentationSplitMode.rawValue, forKey: "kview.presentationSplitMode") }
+    }
+    @Published var presentationFontScale: Double = 1.0 {
+        didSet { UserDefaults.standard.set(presentationFontScale, forKey: "kview.presentationFontScale") }
+    }
+
     private var pdfDocuments: [UUID: PDFDocument] = [:]
     private var statusClearTask: Task<Void, Never>?
     private var directoryWatcher: DirectoryWatcher?
     private var appActiveObserver: NSObjectProtocol?
+    private var systemThemeObserver: NSObjectProtocol?
+    private var windowObservers: [NSObjectProtocol] = []
 
     private struct MetricsCacheKey: Equatable {
         let tabID: UUID
@@ -534,8 +595,24 @@ final class AppState: ObservableObject {
         self.activeTabID = initial.id
 
         let defaults = UserDefaults.standard
+        if let savedDark = defaults.string(forKey: "kview.preferredDarkTheme"),
+           let parsedDark = AppTheme(rawValue: savedDark), parsedDark.isDark {
+            self.preferredDarkTheme = parsedDark
+        }
+        if let savedLight = defaults.string(forKey: "kview.preferredLightTheme"),
+           let parsedLight = AppTheme(rawValue: savedLight), !parsedLight.isDark {
+            self.preferredLightTheme = parsedLight
+        }
+        if defaults.object(forKey: "kview.followSystemAppearance") != nil {
+            self.followSystemAppearance = defaults.bool(forKey: "kview.followSystemAppearance")
+        }
         if let savedTheme = defaults.string(forKey: "kview.theme"), let parsed = AppTheme(rawValue: savedTheme) {
             self.theme = parsed
+            if parsed.isDark {
+                self.preferredDarkTheme = parsed
+            } else {
+                self.preferredLightTheme = parsed
+            }
         }
         if defaults.object(forKey: "kview.isFullPreviewWidth") != nil {
             self.isFullPreviewWidth = defaults.bool(forKey: "kview.isFullPreviewWidth")
@@ -558,6 +635,14 @@ final class AppState: ObservableObject {
         if savedSidebarWidth >= AppState.minSidebarWidth && savedSidebarWidth <= AppState.maxSidebarWidth {
             self.sidebarWidth = savedSidebarWidth
         }
+        if let savedSplitMode = defaults.string(forKey: "kview.presentationSplitMode"),
+           let parsedSplitMode = PresentationSplitMode(rawValue: savedSplitMode) {
+            self.presentationSplitMode = parsedSplitMode
+        }
+        let savedPresScale = defaults.double(forKey: "kview.presentationFontScale")
+        if savedPresScale >= 0.75 && savedPresScale <= 1.6 {
+            self.presentationFontScale = savedPresScale
+        }
 
         appActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -566,14 +651,49 @@ final class AppState: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.reloadUnmodifiedOpenTabs()
+                self?.applySystemAppearanceIfEnabled()
             }
         }
+
+        systemThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applySystemAppearanceIfEnabled()
+            }
+        }
+
+        let nc = NotificationCenter.default
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.isMainWindowKey = true }
+            },
+            nc.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.isMainWindowKey = NSApp.keyWindow != nil }
+            },
+            nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.isMainWindowFullscreen = true }
+            },
+            nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.isMainWindowFullscreen = false }
+            }
+        ]
+
+        applySystemAppearanceIfEnabled()
     }
 
     deinit {
         directoryWatcher?.stop()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
+        }
+        if let sysObs = systemThemeObserver {
+            DistributedNotificationCenter.default().removeObserver(sysObs)
+        }
+        for obs in windowObservers {
+            NotificationCenter.default.removeObserver(obs)
         }
     }
 
@@ -582,9 +702,82 @@ final class AppState: ObservableObject {
     }
 
     func setTheme(_ newTheme: AppTheme) {
+        if newTheme.isDark {
+            preferredDarkTheme = newTheme
+        } else {
+            preferredLightTheme = newTheme
+        }
+        if followSystemAppearance && (newTheme.isDark != Self.isSystemDarkMode()) {
+            followSystemAppearance = false
+        }
         guard theme != newTheme else { return }
         theme = newTheme
         showToast("已切换为\(newTheme.label)主题")
+    }
+
+    func setFollowSystemAppearance(_ enabled: Bool) {
+        followSystemAppearance = enabled
+        if enabled {
+            applySystemAppearanceIfEnabled()
+            showToast("已开启跟随系统深浅外观")
+        } else {
+            applyAppAppearance()
+            showToast("已固定为手动主题")
+        }
+    }
+
+    private static func isSystemDarkMode() -> Bool {
+        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
+
+    func applySystemAppearanceIfEnabled() {
+        guard followSystemAppearance else { return }
+        let target = Self.isSystemDarkMode() ? preferredDarkTheme : preferredLightTheme
+        if theme != target {
+            theme = target
+        } else {
+            applyAppAppearance()
+        }
+    }
+
+    // MARK: - Presentation Mode
+
+    func enterPresentationMode() {
+        isQuickOpenVisible = false
+        isFindBarVisible = false
+        isTypographyPopoverPresented = false
+        isThemePopoverPresented = false
+        isPresenting = true
+    }
+
+    func exitPresentationMode() {
+        isPresenting = false
+    }
+
+    func togglePresentationMode() {
+        if isPresenting {
+            exitPresentationMode()
+        } else {
+            enterPresentationMode()
+        }
+    }
+
+    func sendPresentationCommand(_ action: PresentationMenuAction) {
+        guard isPresenting else { return }
+        presentationCommand = PresentationMenuCommand(action: action)
+    }
+
+    func toggleNativeFullscreen() {
+        (NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }))?.toggleFullScreen(nil)
+    }
+
+    func stepPresentationFontScale(by delta: Double) {
+        let next = min(max(presentationFontScale + delta, 0.75), 1.6)
+        presentationFontScale = (next * 20).rounded() / 20
+    }
+
+    func resetPresentationFontScale() {
+        presentationFontScale = 1.0
     }
 
     func toggleLineNumbers() {
@@ -599,8 +792,9 @@ final class AppState: ObservableObject {
 
     func applyAppAppearance() {
         let appTheme = theme
+        let followSys = followSystemAppearance
         DispatchQueue.main.async {
-            NSApp.appearance = appTheme.nsAppearance
+            NSApp.appearance = followSys ? nil : appTheme.nsAppearance
             for window in NSApp.windows {
                 window.appearance = appTheme.nsAppearance
                 window.backgroundColor = appTheme.palette.nsWindowBg
@@ -2470,7 +2664,8 @@ final class AppState: ObservableObject {
     | 快速打开 / 全文检索 | `⌘ P` / `⇧⌘ F` | 秒搜 50,000 文件名或跨文档检索正文并跳行 |
     | 视图切换 | `⌘ 1` / `⌘ 2` / `⌘ 3` | 源码编辑 / 双栏同步 / 纯预览（含代码首尾配对视图） |
     | 复制 AI 行号引用 | `⇧⌘ C` | 选中预览内容一键复制 `@路径#L起-L止` 发给 AI |
-    | 护眼主题切换 | `⇧⌘ L` | 柔灰深色 / 柔白浅色 / 护眼暖纸三套配色循环切换 |
+    | 演示模式 | `⌥⌘ P` | 沉浸式幻灯片/全屏演示，支持智能分页、总览、激光笔与计时器 |
+    | 护眼主题切换 | `⇧⌘ L` | 8 套深/浅护眼主题（柔灰/北欧极光/松林/曜石/柔白/暖纸/青瓷/暮樱） |
     | 调节预览行宽 | `⌘ [` / `⌘ ]` / `⌘ 0` | 收窄 / 加宽 / 切换满宽（默认 960px） |
 
     ## 离线数学公式与全量图表引擎

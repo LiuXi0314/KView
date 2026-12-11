@@ -1037,8 +1037,12 @@ private struct PDFSearchBarView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(
-            VisualEffectBackground(material: .popover, blendingMode: .withinWindow)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            AccessibleMaterialSurface(
+                material: .popover,
+                tintColor: palette.headerBg,
+                tintOpacity: 0.78
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

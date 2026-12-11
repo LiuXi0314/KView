@@ -73,8 +73,15 @@ private struct SidebarResizeDivider: View {
     }
 }
 
+private final class WindowLayoutTracker: ObservableObject {
+    var lastWindowWidth: CGFloat = 0
+}
+
 struct ContentView: View {
     @ObservedObject var state: AppState
+    @StateObject private var layoutTracker = WindowLayoutTracker()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var p: ThemePalette { state.theme.palette }
 
@@ -113,6 +120,22 @@ struct ContentView: View {
                         workspaceArea
                             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .onChange(of: geo.size.width) { newWidth in
+                        let prev = layoutTracker.lastWindowWidth
+                        layoutTracker.lastWindowWidth = newWidth
+                        if prev >= 840 && newWidth < 840 && state.isSidebarVisible {
+                            if reduceMotion {
+                                state.isSidebarVisible = false
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    state.isSidebarVisible = false
+                                }
+                            }
+                        }
+                    }
+                    .onAppear {
+                        layoutTracker.lastWindowWidth = geo.size.width
+                    }
                 }
 
                 Rectangle()
@@ -122,6 +145,7 @@ struct ContentView: View {
                 statusBar
             }
             .background(p.editorBg)
+            .allowsHitTesting(!state.isPresenting)
 
             if state.isQuickOpenVisible {
                 QuickOpenView(state: state)
@@ -148,6 +172,12 @@ struct ContentView: View {
                     .padding(14)
                     .allowsHitTesting(false)
             }
+
+            if state.isPresenting {
+                PresentationView(state: state)
+                    .transition(.opacity)
+                    .zIndex(40)
+            }
         }
         .preferredColorScheme(state.theme.colorScheme)
         .onDrop(of: [.fileURL], isTargeted: $state.isDropTargeted) { providers in
@@ -158,283 +188,320 @@ struct ContentView: View {
     // MARK: - Single Unified Minimalist Top Bar
 
     private var unifiedHeaderBar: some View {
-        ZStack {
-            WindowDragHandle()
+        GeometryReader { barGeo in
+            let isCompactToolbar = barGeo.size.width < 920
 
-            HStack(spacing: 6) {
-                Spacer().frame(width: 72)
+            ZStack {
+                WindowDragHandle()
 
-                ToolbarIconButton(
-                    systemName: "sidebar.left",
-                    helpText: "显示/隐藏侧边栏 (⌘\\)",
-                    isActive: state.isSidebarVisible,
-                    palette: p
-                ) {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        state.isSidebarVisible.toggle()
-                    }
-                }
+                HStack(spacing: 6) {
+                    Spacer().frame(width: state.isMainWindowFullscreen ? 10 : 72)
 
-                Rectangle()
-                    .fill(p.hairline)
-                    .frame(width: 1, height: 16)
-                    .padding(.horizontal, 2)
-
-                ScrollViewReader { tabProxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(state.tabs) { tab in
-                                tabItemView(tab)
-                                    .id(tab.id)
-                            }
-
-                            ToolbarIconButton(
-                                systemName: "plus",
-                                helpText: "新建空标签页 (⌘T)",
-                                palette: p
-                            ) {
-                                state.newDocument()
-                            }
-                        }
-                        .padding(.vertical, 6)
-                    }
-                    .onChange(of: state.activeTabID) { newID in
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            tabProxy.scrollTo(newID, anchor: .center)
-                        }
-                    }
-                }
-
-                Menu {
-                    Section("已打开的标签页 (\(state.tabs.count))") {
-                        ForEach(state.tabs) { tab in
-                            Button {
-                                state.selectTab(tab.id)
-                            } label: {
-                                if tab.id == state.activeTabID {
-                                    Label(tab.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(tab.displayName)
-                                }
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    Button("新建空标签页") { state.newDocument() }
-                    Button("关闭当前标签页") { state.closeActiveTab() }
-                    Button("关闭左侧标签页") { state.closeTabsToLeft(of: state.activeTabID) }
-                        .disabled(!state.canCloseLeft(of: state.activeTabID))
-                    Button("关闭右侧标签页") { state.closeTabsToRight(of: state.activeTabID) }
-                        .disabled(!state.canCloseRight(of: state.activeTabID))
-                    Button("关闭其他标签页") { state.closeOtherTabs(keeping: state.activeTabID) }
-                        .disabled(state.tabs.count <= 1)
-                    Divider()
-                    Button("关闭全部标签页") { state.closeAllTabs() }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(p.textMuted)
-                        .frame(width: 24, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 24)
-                .help("标签页列表与批量关闭")
-                .accessibilityLabel(Text("标签页列表与批量关闭"))
-
-                Spacer(minLength: 8)
-
-                HStack(spacing: 4) {
                     ToolbarIconButton(
-                        systemName: state.activeTab.isSplit ? "square.split.2x1.fill" : "square.split.2x1",
-                        helpText: state.activeTab.isPairedSplit
-                            ? "拆分为两个独立标签页 (⇧⌘D)"
-                            : (state.activeTab.isSplitPickerPresented ? "取消分屏选择 (⇧⌘D)" : "应用内分屏对照展示 (⇧⌘D，或按住 ⌥ 点击文件/标签)"),
-                        isActive: state.activeTab.isSplit,
+                        systemName: "sidebar.left",
+                        helpText: "显示/隐藏侧边栏 (⌘\\)",
+                        isActive: state.isSidebarVisible,
                         palette: p
                     ) {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            state.toggleSplitForActiveTab()
+                        if reduceMotion {
+                            state.isSidebarVisible.toggle()
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                state.isSidebarVisible.toggle()
+                            }
                         }
                     }
 
-                    if state.currentFileKind.supportsSplitPreview {
-                        HStack(spacing: 2) {
-                            ForEach(ViewMode.allCases) { mode in
-                                let modeHelpText: String = {
-                                    if mode == .previewOnly {
-                                        if state.currentFileKind.isStructuredTree { return "节点树预览 (⌘3)" }
-                                        if state.currentFileKind.isCode { return "只读配对预览 (⌘3)" }
-                                    }
-                                    return mode.rawValue
-                                }()
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.14)) {
-                                        state.setUserViewMode(mode)
-                                    }
-                                } label: {
-                                    Image(systemName: mode.symbolName)
-                                        .font(.system(size: 12, weight: state.viewMode == mode ? .medium : .regular))
-                                        .foregroundStyle(state.viewMode == mode ? p.textPrimary : p.textMuted)
-                                        .frame(width: 28, height: 24)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(state.viewMode == mode ? p.activeTabBg : Color.clear)
-                                                .shadow(color: state.viewMode == mode && !state.theme.isDark ? Color.black.opacity(0.08) : Color.clear, radius: 1.5, y: 0.5)
-                                        )
+                    Rectangle()
+                        .fill(p.hairline)
+                        .frame(width: 1, height: 16)
+                        .padding(.horizontal, 2)
+
+                    ScrollViewReader { tabProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                ForEach(state.tabs) { tab in
+                                    tabItemView(tab)
+                                        .id(tab.id)
                                 }
-                                .buttonStyle(.plain)
-                                .help(modeHelpText)
-                                .accessibilityLabel(Text(modeHelpText))
-                            }
-                        }
-                        .padding(2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(p.surfaceHover)
-                        )
 
-                        if state.viewMode != .editorOnly {
-                            Button {
-                                state.isZoomPopoverPresented.toggle()
-                            } label: {
-                                Text(state.previewZoomLabel)
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .foregroundStyle((state.isZoomPopoverPresented || abs(state.previewZoom - 1.0) > 0.01) ? p.accent : p.textSecondary)
-                                    .padding(.horizontal, 7)
-                                    .frame(height: 26)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(state.isZoomPopoverPresented ? p.accentSoftBg : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("调整预览缩放 (⌘+ / ⌘- / ⌥⌘0，支持 ⌘+滚轮与双指捏合)")
-                            .accessibilityLabel(Text("调整预览缩放"))
-                            .popover(isPresented: $state.isZoomPopoverPresented, arrowEdge: .bottom) {
-                                zoomControlPopover
-                            }
-                        }
-
-                        if state.currentFileKind.isMarkdown {
-                            ToolbarIconButton(
-                                systemName: "arrow.left.and.right",
-                                helpText: "调整预览行宽 (⌘[ / ⌘] / ⌘0)",
-                                isActive: state.isWidthPopoverPresented,
-                                palette: p
-                            ) {
-                                state.isWidthPopoverPresented.toggle()
-                            }
-                            .popover(isPresented: $state.isWidthPopoverPresented, arrowEdge: .bottom) {
-                                widthControlPopover
-                            }
-                        }
-
-                        Menu {
-                            if state.currentFileKind.isMarkdown {
-                                Button("复制为富文本（公众号 / 飞书白底排版）") {
-                                    state.copyPreviewAsRichText(forceLightPublishTheme: true)
+                                ToolbarIconButton(
+                                    systemName: "plus",
+                                    helpText: "新建空标签页 (⌘T)",
+                                    palette: p
+                                ) {
+                                    state.newDocument()
                                 }
-                                Button("复制为富文本（按当前主题配色）") {
-                                    state.copyPreviewAsRichText(forceLightPublishTheme: false)
-                                }
-                                Divider()
                             }
-                            if !state.currentFileKind.isBinaryMedia {
-                                Button("复制 AI 路径行号 (⇧⌘C)") {
-                                    state.copyAICitation(includeSnippet: false)
-                                }
-                                Button("复制 AI 引用（含选中原文）") {
-                                    state.copyAICitation(includeSnippet: true)
-                                }
-                                Divider()
-                            }
-                            Button("导出为 PDF… (⇧⌘E)") { state.exportPreviewAsPDF() }
-                            Button("导出为独立 HTML…") { state.exportPreviewAsHTML() }
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 13))
-                                .foregroundStyle(p.textSecondary)
-                                .frame(width: 28, height: 28)
-                                .contentShape(Rectangle())
+                            .padding(.vertical, 6)
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .frame(width: 28)
-                        .help("分享、复制富文本与导出 (PDF / HTML)")
-                        .accessibilityLabel(Text("分享、复制富文本与导出"))
-
-                        Rectangle()
-                            .fill(p.hairline)
-                            .frame(width: 1, height: 16)
-                            .padding(.horizontal, 2)
-                    }
-
-                    if !state.currentFileKind.isBinaryMedia {
-                        ToolbarIconButton(
-                            systemName: "magnifyingglass",
-                            helpText: "当前文档查找 (⌘F) · 全目录正文检索 (⇧⌘F)",
-                            isActive: state.isFindBarVisible,
-                            palette: p
-                        ) {
-                            state.openFindBar(showReplace: false)
-                        }
-
-                        if state.viewMode != .previewOnly {
-                            ToolbarIconButton(
-                                systemName: "wand.and.stars",
-                                helpText: "格式化代码 / 文档 (⇧⌥F)",
-                                palette: p
-                            ) {
-                                state.formatCurrentCode()
+                        .onChange(of: state.activeTabID) { newID in
+                            if reduceMotion {
+                                tabProxy.scrollTo(newID, anchor: .center)
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    tabProxy.scrollTo(newID, anchor: .center)
+                                }
                             }
                         }
                     }
 
                     Menu {
-                        ForEach(AppTheme.allCases) { item in
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    state.setTheme(item)
-                                }
-                            } label: {
-                                if state.theme == item {
-                                    Label(item.label, systemImage: "checkmark")
-                                } else {
-                                    Label(item.label, systemImage: item.iconName)
+                        Section("已打开的标签页 (\(state.tabs.count))") {
+                            ForEach(state.tabs) { tab in
+                                Button {
+                                    state.selectTab(tab.id)
+                                } label: {
+                                    if tab.id == state.activeTabID {
+                                        Label(tab.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(tab.displayName)
+                                    }
                                 }
                             }
                         }
+
+                        Divider()
+
+                        Button("新建空标签页") { state.newDocument() }
+                        Button("关闭当前标签页") { state.closeActiveTab() }
+                        Button("关闭左侧标签页") { state.closeTabsToLeft(of: state.activeTabID) }
+                            .disabled(!state.canCloseLeft(of: state.activeTabID))
+                        Button("关闭右侧标签页") { state.closeTabsToRight(of: state.activeTabID) }
+                            .disabled(!state.canCloseRight(of: state.activeTabID))
+                        Button("关闭其他标签页") { state.closeOtherTabs(keeping: state.activeTabID) }
+                            .disabled(state.tabs.count <= 1)
+                        Divider()
+                        Button("关闭全部标签页") { state.closeAllTabs() }
                     } label: {
-                        Image(systemName: state.theme.iconName)
-                            .font(.system(size: 13))
-                            .foregroundStyle(p.textSecondary)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
+                        ToolbarMenuLabel(systemName: "chevron.down", size: 11, width: 24, foreground: p.textMuted, palette: p)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
-                    .frame(width: 28)
-                    .help(state.theme.toggleHelp)
-                    .accessibilityLabel(Text(state.theme.toggleHelp))
+                    .frame(width: 24)
+                    .help("标签页列表与批量关闭")
+                    .accessibilityLabel(Text("标签页列表与批量关闭"))
 
-                    if state.isDirty && !state.currentFileKind.isImage {
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 4) {
+                        if !isCompactToolbar {
+                            ToolbarIconButton(
+                                systemName: state.activeTab.isSplit ? "square.split.2x1.fill" : "square.split.2x1",
+                                helpText: state.activeTab.isPairedSplit
+                                    ? "拆分为两个独立标签页 (⇧⌘D)"
+                                    : (state.activeTab.isSplitPickerPresented ? "取消分屏选择 (⇧⌘D)" : "应用内分屏对照展示 (⇧⌘D，或按住 ⌥ 点击文件/标签)"),
+                                isActive: state.activeTab.isSplit,
+                                palette: p
+                            ) {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    state.toggleSplitForActiveTab()
+                                }
+                            }
+                        }
+
+                        if state.currentFileKind.supportsSplitPreview {
+                            HStack(spacing: 2) {
+                                ForEach(ViewMode.allCases) { mode in
+                                    let modeHelpText: String = {
+                                        if mode == .previewOnly {
+                                            if state.currentFileKind.isStructuredTree { return "节点树预览 (⌘3)" }
+                                            if state.currentFileKind.isCode { return "只读配对预览 (⌘3)" }
+                                        }
+                                        return mode.rawValue
+                                    }()
+                                    Button {
+                                        if reduceMotion {
+                                            state.setUserViewMode(mode)
+                                        } else {
+                                            withAnimation(.easeInOut(duration: 0.14)) {
+                                                state.setUserViewMode(mode)
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: mode.symbolName)
+                                            .font(.system(size: 12, weight: state.viewMode == mode ? .medium : .regular))
+                                            .foregroundStyle(state.viewMode == mode ? p.textPrimary : p.textMuted)
+                                            .frame(width: 28, height: 24)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(state.viewMode == mode ? p.activeTabBg : Color.clear)
+                                                    .shadow(color: state.viewMode == mode && !state.theme.isDark ? Color.black.opacity(0.08) : Color.clear, radius: 1.5, y: 0.5)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(modeHelpText)
+                                    .accessibilityLabel(Text(modeHelpText))
+                                }
+                            }
+                            .padding(2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(p.surfaceHover)
+                            )
+
+                            if state.viewMode != .editorOnly || state.currentFileKind.isMarkdown {
+                                let hasCustomLayout = abs(state.previewZoom - 1.0) > 0.01 || state.isFullPreviewWidth || abs(state.previewMaxWidth - 960) > 1
+                                Button {
+                                    state.isTypographyPopoverPresented.toggle()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "textformat.size")
+                                            .font(.system(size: 12.5, weight: state.isTypographyPopoverPresented ? .medium : .regular))
+                                        if abs(state.previewZoom - 1.0) > 0.01 && state.viewMode != .editorOnly {
+                                            Text(state.previewZoomLabel)
+                                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        }
+                                    }
+                                    .foregroundStyle((state.isTypographyPopoverPresented || hasCustomLayout) ? p.accent : p.textSecondary)
+                                    .padding(.horizontal, abs(state.previewZoom - 1.0) > 0.01 && state.viewMode != .editorOnly ? 7 : 0)
+                                    .frame(minWidth: 28, minHeight: 28)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(state.isTypographyPopoverPresented ? p.accentSoftBg : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("排版与阅读设置：缩放与行宽 (⌘+ / ⌘- / ⌘[ / ⌘])")
+                                .accessibilityLabel(Text("排版与阅读设置"))
+                                .popover(isPresented: $state.isTypographyPopoverPresented, arrowEdge: .bottom) {
+                                    typographyControlPopover
+                                }
+                            }
+
+                            Menu {
+                                if state.currentFileKind.isMarkdown {
+                                    Button("复制为富文本（公众号 / 飞书白底排版）") {
+                                        state.copyPreviewAsRichText(forceLightPublishTheme: true)
+                                    }
+                                    Button("复制为富文本（按当前主题配色）") {
+                                        state.copyPreviewAsRichText(forceLightPublishTheme: false)
+                                    }
+                                    Divider()
+                                }
+                                if !state.currentFileKind.isBinaryMedia {
+                                    Button("复制 AI 路径行号 (⇧⌘C)") {
+                                        state.copyAICitation(includeSnippet: false)
+                                    }
+                                    Button("复制 AI 引用（含选中原文）") {
+                                        state.copyAICitation(includeSnippet: true)
+                                    }
+                                    Divider()
+                                }
+                                Button("导出为 PDF… (⇧⌘E)") { state.exportPreviewAsPDF() }
+                                Button("导出为独立 HTML…") { state.exportPreviewAsHTML() }
+                            } label: {
+                                ToolbarMenuLabel(systemName: "square.and.arrow.up", palette: p)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .frame(width: 28)
+                            .help("分享、复制富文本与导出 (PDF / HTML)")
+                            .accessibilityLabel(Text("分享、复制富文本与导出"))
+
+                            Rectangle()
+                                .fill(p.hairline)
+                                .frame(width: 1, height: 16)
+                                .padding(.horizontal, 2)
+                        }
+
+                        if !isCompactToolbar && !state.currentFileKind.isBinaryMedia {
+                            ToolbarIconButton(
+                                systemName: "magnifyingglass",
+                                helpText: "当前文档查找 (⌘F) · 全目录正文检索 (⇧⌘F)",
+                                isActive: state.isFindBarVisible,
+                                palette: p
+                            ) {
+                                state.openFindBar(showReplace: false)
+                            }
+
+                            if state.viewMode != .previewOnly {
+                                ToolbarIconButton(
+                                    systemName: "wand.and.stars",
+                                    helpText: "格式化代码 / 文档 (⇧⌥F)",
+                                    palette: p
+                                ) {
+                                    state.formatCurrentCode()
+                                }
+                            }
+                        }
+
+                        if isCompactToolbar {
+                            Menu {
+                                Button(
+                                    state.activeTab.isPairedSplit
+                                        ? "拆分为两个独立标签页 (⇧⌘D)"
+                                        : (state.activeTab.isSplitPickerPresented ? "取消分屏选择" : "应用内分屏对照展示… (⇧⌘D)")
+                                ) {
+                                    state.toggleSplitForActiveTab()
+                                }
+                                if !state.currentFileKind.isBinaryMedia {
+                                    Divider()
+                                    Button("当前文档查找… (⌘F)") {
+                                        state.openFindBar(showReplace: false)
+                                    }
+                                    Button("跨文档全文搜索… (⇧⌘F)") {
+                                        state.activateFullTextSearch()
+                                    }
+                                    if state.viewMode != .previewOnly {
+                                        Button("格式化代码 / 文档 (⇧⌥F)") {
+                                            state.formatCurrentCode()
+                                        }
+                                    }
+                                }
+                            } label: {
+                                ToolbarMenuLabel(systemName: "ellipsis.circle", palette: p)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .frame(width: 28)
+                            .help("更多工具栏操作")
+                            .accessibilityLabel(Text("更多工具栏操作"))
+                        }
+
                         ToolbarIconButton(
-                            systemName: "square.and.arrow.down",
-                            helpText: "保存更改 (⌘S)",
-                            isActive: true,
+                            systemName: "play.rectangle",
+                            helpText: "进入演示模式 (⌥⌘P)",
+                            isActive: state.isPresenting,
                             palette: p
                         ) {
-                            state.saveDocument()
+                            if reduceMotion {
+                                state.togglePresentationMode()
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    state.togglePresentationMode()
+                                }
+                            }
+                        }
+
+                        ToolbarIconButton(
+                            systemName: state.theme.iconName,
+                            helpText: state.theme.toggleHelp,
+                            isActive: state.isThemePopoverPresented,
+                            palette: p
+                        ) {
+                            state.isThemePopoverPresented.toggle()
+                        }
+                        .popover(isPresented: $state.isThemePopoverPresented, arrowEdge: .bottom) {
+                            ThemePickerPopoverView(state: state)
+                        }
+
+                        if state.isDirty && !state.currentFileKind.isImage {
+                            ToolbarIconButton(
+                                systemName: "square.and.arrow.down",
+                                helpText: "保存更改 (⌘S)",
+                                isActive: true,
+                                palette: p
+                            ) {
+                                state.saveDocument()
+                            }
                         }
                     }
                 }
+                .padding(.trailing, 10)
+                .opacity(state.isMainWindowKey ? 1.0 : 0.62)
             }
-            .padding(.trailing, 10)
         }
         .frame(height: 42)
         .background(p.headerBg)
@@ -450,107 +517,122 @@ struct ContentView: View {
                 let priFocused = isActive && (tab.effectiveFocusedSlot == .primary)
                 let secFocused = isActive && (tab.effectiveFocusedSlot == .secondary)
 
-                HStack(spacing: 4) {
-                    Image(systemName: tabIconName(for: tab.primary.fileKind))
-                        .font(.system(size: 10))
-                        .foregroundStyle(tabIconColor(for: tab.primary.fileKind, active: priFocused || isActive))
-
-                    Text(tab.primary.displayName)
-                        .font(.system(size: 12, weight: priFocused ? .semibold : (isActive ? .medium : .regular)))
-                        .foregroundStyle(priFocused ? p.textPrimary : (isActive ? p.textSecondary : p.textMuted))
-                        .lineLimit(1)
-                        .frame(maxWidth: 120)
-
-                    if tab.primary.isDirty && !tab.primary.fileKind.isImage {
-                        Circle()
-                            .fill(p.accent)
-                            .frame(width: 4.5, height: 4.5)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
+                Button {
                     state.selectTab(tab.id)
                     state.focusSplitPane(.primary)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: tabIconName(for: tab.primary.fileKind))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(tabIconColor(for: tab.primary.fileKind, active: priFocused || isActive))
+
+                        Text(tab.primary.displayName)
+                            .font(.system(size: 12, weight: priFocused ? .semibold : (isActive ? .medium : .regular)))
+                            .foregroundStyle(priFocused ? p.textPrimary : (isActive ? p.textSecondary : p.textMuted))
+                            .lineLimit(1)
+                            .frame(maxWidth: 120)
+
+                        if tab.primary.isDirty && !tab.primary.fileKind.isImage {
+                            Circle()
+                                .fill(p.accent)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("分屏主窗格：\(tab.primary.displayName)"))
+                .accessibilityAddTraits(priFocused ? .isSelected : [])
 
                 Rectangle()
                     .fill(isActive ? p.accent.opacity(0.45) : p.hairline)
                     .frame(width: 1, height: 13)
                     .padding(.horizontal, 2)
 
-                HStack(spacing: 4) {
-                    if let sec = tab.secondary {
-                        Image(systemName: tabIconName(for: sec.fileKind))
-                            .font(.system(size: 10))
-                            .foregroundStyle(tabIconColor(for: sec.fileKind, active: secFocused || isActive))
-
-                        Text(sec.displayName)
-                            .font(.system(size: 12, weight: secFocused ? .semibold : (isActive ? .medium : .regular)))
-                            .foregroundStyle(secFocused ? p.textPrimary : (isActive ? p.textSecondary : p.textMuted))
-                            .lineLimit(1)
-                            .frame(maxWidth: 120)
-
-                        if sec.isDirty && !sec.fileKind.isImage {
-                            Circle()
-                                .fill(p.accent)
-                                .frame(width: 4.5, height: 4.5)
-                        }
-                    } else {
-                        Image(systemName: "plus.square.on.square")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(p.accent)
-                        Text("选择对照…")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(p.accent)
-                            .lineLimit(1)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
+                Button {
                     state.selectTab(tab.id)
                     if tab.secondary != nil {
                         state.focusSplitPane(.secondary)
                     }
-                }
-            } else {
-                HStack(spacing: 5) {
-                    Image(systemName: tabIconName(for: tab.primary.fileKind))
-                        .font(.system(size: 10))
-                        .foregroundStyle(tabIconColor(for: tab.primary.fileKind, active: isActive))
+                } label: {
+                    HStack(spacing: 4) {
+                        if let sec = tab.secondary {
+                            Image(systemName: tabIconName(for: sec.fileKind))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(tabIconColor(for: sec.fileKind, active: secFocused || isActive))
 
-                    Text(tab.primary.displayName)
-                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
-                        .foregroundStyle(isActive ? p.textPrimary : p.textMuted)
-                        .lineLimit(1)
+                            Text(sec.displayName)
+                                .font(.system(size: 12, weight: secFocused ? .semibold : (isActive ? .medium : .regular)))
+                                .foregroundStyle(secFocused ? p.textPrimary : (isActive ? p.textSecondary : p.textMuted))
+                                .lineLimit(1)
+                                .frame(maxWidth: 120)
 
-                    if tab.primary.isDirty && !tab.primary.fileKind.isImage {
-                        Circle()
-                            .fill(p.accent)
-                            .frame(width: 5, height: 5)
+                            if sec.isDirty && !sec.fileKind.isImage {
+                                Circle()
+                                    .fill(p.accent)
+                                    .frame(width: 5, height: 5)
+                            }
+                        } else {
+                            Image(systemName: "plus.square.on.square")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.accent)
+                            Text("选择对照…")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.accent)
+                                .lineLimit(1)
+                        }
                     }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-                .onTapGesture {
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(tab.secondary.map { "分屏副窗格：\($0.displayName)" } ?? "选择对照文档"))
+                .accessibilityAddTraits(secFocused ? .isSelected : [])
+            } else {
+                Button {
                     if NSEvent.modifierFlags.contains(.option) && tab.id != state.activeTabID {
                         state.mergeTabIntoSplit(tab.id)
                     } else {
                         state.selectTab(tab.id)
                     }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: tabIconName(for: tab.primary.fileKind))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(tabIconColor(for: tab.primary.fileKind, active: isActive))
+
+                        Text(tab.primary.displayName)
+                            .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                            .foregroundStyle(isActive ? p.textPrimary : p.textMuted)
+                            .lineLimit(1)
+
+                        if tab.primary.isDirty && !tab.primary.fileKind.isImage {
+                            Circle()
+                                .fill(p.accent)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(tab.primary.displayName))
+                .accessibilityAddTraits(isActive ? .isSelected : [])
             }
 
             Button {
                 state.closeTab(tab.id)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(isActive ? p.textSecondary : p.textMuted.opacity(0.75))
-                    .frame(width: 20, height: 20)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isActive ? p.textSecondary : p.textMuted)
+                    .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(tab.isPairedSplit ? "整组关闭此分屏标签（按 ⌘W 可仅关闭单侧分屏）" : "关闭标签页 (⌘W)")
-            .accessibilityLabel(Text("关闭标签页"))
+            .accessibilityLabel(Text("关闭标签页 \(tab.displayName)"))
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
@@ -649,9 +731,9 @@ struct ContentView: View {
         if active { return p.accent }
         switch kind {
         case .markdown: return p.textMuted
-        case .image: return p.imageIconTint.opacity(0.80)
-        case .pdf: return Color(red: 0.92, green: 0.36, blue: 0.34).opacity(0.90)
-        case .code: return p.codeIconTint.opacity(0.80)
+        case .image: return p.imageIconTint.opacity(0.85)
+        case .pdf: return p.pdfIconTint
+        case .code: return p.codeIconTint.opacity(0.85)
         }
     }
 
@@ -704,13 +786,74 @@ struct ContentView: View {
                         .padding(.top, state.activeTab.isSplit ? 38 : 10)
                         .padding(.trailing, 14)
                         .zIndex(12)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
+            }
+            .overlay(alignment: .top) {
+                floatingStatusOverlay
+                    .padding(.top, state.activeTab.isSplit ? 38 : 10)
             }
             .overlay(alignment: .trailing) {
                 FloatingOutlineView(state: state)
                     .padding(.vertical, 48)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var floatingStatusOverlay: some View {
+        let hasDiffHint = (state.externalDiffHint?.paneID == state.activeTab.focusedPane.id)
+        if hasDiffHint || state.statusMessage != nil {
+            HStack(spacing: 8) {
+                if let diffHint = state.externalDiffHint, diffHint.paneID == state.activeTab.focusedPane.id {
+                    Button {
+                        state.jumpToExternalDiff()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: diffHint.isAboveViewport ? "arrow.up" : "arrow.down")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("跳到最新修改 (第 \(diffHint.line) 行)")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 11)
+                        .frame(minHeight: 28)
+                        .background(
+                            AccessibleMaterialSurface(
+                                material: .popover,
+                                tintColor: p.headerBg,
+                                tintOpacity: state.theme.isDark ? 0.78 : 0.85
+                            )
+                        )
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(p.accent.opacity(0.45), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(state.theme.isDark ? 0.35 : 0.14), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .help("外部文件已更新 \(diffHint.changedCount) 处，点击平滑定位到修改位置")
+                    .accessibilityLabel(Text("外部文件已更新，点击跳到第 \(diffHint.line) 行"))
+                }
+
+                if let toast = state.statusMessage {
+                    Text(toast)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 28)
+                        .background(
+                            AccessibleMaterialSurface(
+                                material: .popover,
+                                tintColor: p.headerBg,
+                                tintOpacity: state.theme.isDark ? 0.80 : 0.86
+                            )
+                        )
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(p.hairline.opacity(1.2), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(state.theme.isDark ? 0.35 : 0.14), radius: 10, y: 4)
+                        .transition(.opacity)
+                }
+            }
+            .padding(.horizontal, 16)
         }
     }
 
@@ -723,69 +866,141 @@ struct ContentView: View {
         }
     }
 
-    private var widthControlPopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("预览行宽")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(p.textPrimary)
-                Spacer()
-                Text(state.previewWidthLabel)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(p.accent)
-            }
+    private var typographyControlPopover: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if state.viewMode != .editorOnly {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("预览缩放")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Spacer()
+                        Text(state.previewZoomLabel)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(p.accent)
+                    }
 
-            Toggle("充满剩余空间", isOn: Binding(
-                get: { state.isFullPreviewWidth },
-                set: { state.setFullPreviewWidth($0) }
-            ))
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .font(.system(size: 12))
+                    HStack(spacing: 6) {
+                        Button {
+                            state.zoomOutPreview()
+                        } label: {
+                            Image(systemName: "minus.magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.textSecondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("缩小预览 (⌘-)")
+                        .accessibilityLabel(Text("缩小预览"))
 
-            VStack(spacing: 4) {
-                Slider(
-                    value: Binding(
-                        get: { state.previewMaxWidth },
-                        set: { state.setPreviewWidth($0) }
-                    ),
-                    in: 600...2000,
-                    step: 20
-                )
-                .tint(p.accent)
-
-                HStack {
-                    Text("600px")
-                    Spacer()
-                    Text("2000px")
-                }
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(p.textMuted)
-            }
-            .opacity(state.isFullPreviewWidth ? 0.45 : 1.0)
-
-            HStack(spacing: 6) {
-                presetWidthButton(label: "窄", px: 760)
-                presetWidthButton(label: "标准", px: 960)
-                presetWidthButton(label: "宽", px: 1280)
-                Button {
-                    state.setFullPreviewWidth(true)
-                } label: {
-                    Text("满宽")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(state.isFullPreviewWidth ? p.accentSoftBg : p.surfaceHover)
+                        Slider(
+                            value: Binding(
+                                get: { state.previewZoom },
+                                set: { state.setPreviewZoom($0) }
+                            ),
+                            in: 0.5...3.0,
+                            step: 0.05
                         )
-                        .foregroundStyle(state.isFullPreviewWidth ? p.accent : p.textSecondary)
+                        .tint(p.accent)
+                        .accessibilityLabel(Text("预览缩放滑块"))
+
+                        Button {
+                            state.zoomInPreview()
+                        } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.textSecondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("放大预览 (⌘+)")
+                        .accessibilityLabel(Text("放大预览"))
+                    }
+
+                    HStack(spacing: 6) {
+                        presetZoomButton(label: "75%", zoom: 0.75)
+                        presetZoomButton(label: "100%", zoom: 1.0)
+                        presetZoomButton(label: "125%", zoom: 1.25)
+                        presetZoomButton(label: "150%", zoom: 1.5)
+                    }
+
+                    Text("支持 ⌘+ / ⌘-、⌘+滚轮或触控板双指捏合")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.textMuted)
                 }
-                .buttonStyle(.plain)
+            }
+
+            if state.viewMode != .editorOnly && state.currentFileKind.isMarkdown {
+                Divider()
+            }
+
+            if state.currentFileKind.isMarkdown {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("预览行宽")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Spacer()
+                        Text(state.previewWidthLabel)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(p.accent)
+                    }
+
+                    Toggle("充满剩余空间", isOn: Binding(
+                        get: { state.isFullPreviewWidth },
+                        set: { state.setFullPreviewWidth($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 12))
+
+                    VStack(spacing: 4) {
+                        Slider(
+                            value: Binding(
+                                get: { state.previewMaxWidth },
+                                set: { state.setPreviewWidth($0) }
+                            ),
+                            in: 600...2000,
+                            step: 20
+                        )
+                        .tint(p.accent)
+                        .accessibilityLabel(Text("预览行宽滑块"))
+
+                        HStack {
+                            Text("600px")
+                            Spacer()
+                            Text("2000px")
+                        }
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                    }
+                    .opacity(state.isFullPreviewWidth ? 0.45 : 1.0)
+
+                    HStack(spacing: 6) {
+                        presetWidthButton(label: "窄", px: 760)
+                        presetWidthButton(label: "标准", px: 960)
+                        presetWidthButton(label: "宽", px: 1280)
+                        Button {
+                            state.setFullPreviewWidth(true)
+                        } label: {
+                            Text("满宽")
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(maxWidth: .infinity, minHeight: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(state.isFullPreviewWidth ? p.accentSoftBg : p.surfaceHover)
+                                )
+                                .foregroundStyle(state.isFullPreviewWidth ? p.accent : p.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
         .padding(14)
-        .frame(width: 248)
+        .frame(width: 262)
         .preferredColorScheme(state.theme.colorScheme)
     }
 
@@ -796,8 +1011,7 @@ struct ContentView: View {
         } label: {
             Text(label)
                 .font(.system(size: 11, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, minHeight: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
                         .fill(active ? p.accentSoftBg : p.surfaceHover)
@@ -807,64 +1021,6 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    private var zoomControlPopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("预览缩放")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(p.textPrimary)
-                Spacer()
-                Text(state.previewZoomLabel)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(p.accent)
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    state.zoomOutPreview()
-                } label: {
-                    Image(systemName: "minus.magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.textSecondary)
-                }
-                .buttonStyle(.plain)
-
-                Slider(
-                    value: Binding(
-                        get: { state.previewZoom },
-                        set: { state.setPreviewZoom($0) }
-                    ),
-                    in: 0.5...3.0,
-                    step: 0.05
-                )
-                .tint(p.accent)
-
-                Button {
-                    state.zoomInPreview()
-                } label: {
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.textSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            HStack(spacing: 6) {
-                presetZoomButton(label: "75%", zoom: 0.75)
-                presetZoomButton(label: "100%", zoom: 1.0)
-                presetZoomButton(label: "125%", zoom: 1.25)
-                presetZoomButton(label: "150%", zoom: 1.5)
-            }
-
-            Text("支持 ⌘+ / ⌘-、⌘+滚轮或触控板双指捏合")
-                .font(.system(size: 10.5))
-                .foregroundStyle(p.textMuted)
-        }
-        .padding(14)
-        .frame(width: 248)
-        .preferredColorScheme(state.theme.colorScheme)
-    }
-
     private func presetZoomButton(label: String, zoom: Double) -> some View {
         let active = abs(state.previewZoom - zoom) < 0.02
         return Button {
@@ -872,8 +1028,7 @@ struct ContentView: View {
         } label: {
             Text(label)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, minHeight: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
                         .fill(active ? p.accentSoftBg : p.surfaceHover)
@@ -886,71 +1041,25 @@ struct ContentView: View {
     private var statusBar: some View {
         HStack(spacing: 10) {
             Text(state.currentFileURL?.path ?? "未保存草稿")
-                .font(.system(size: 10.5))
+                .font(.system(size: 11))
                 .foregroundStyle(p.textMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(0)
 
-            if let diffHint = state.externalDiffHint, diffHint.paneID == state.activeTab.focusedPane.id {
-                Button {
-                    state.jumpToExternalDiff()
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(diffHint.isAboveViewport ? "↑" : "↓")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("跳到最新修改 (第\(diffHint.line)行)")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundStyle(p.accent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(p.accentSoftBg))
-                    .overlay(Capsule().strokeBorder(p.accent.opacity(0.35), lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(2)
-                .help("外部文件已更新 \(diffHint.changedCount) 处，点击平滑定位到修改位置")
-            }
-
-            if let toast = state.statusMessage {
-                Text(toast)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(p.accent)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(p.accentSoftBg))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(2)
-                    .transition(.opacity)
-            }
-
             Spacer(minLength: 8)
 
             Text(state.currentFileKind.displayLabel)
-                .foregroundStyle(p.accent.opacity(0.90))
+                .foregroundStyle(p.accent)
 
             if state.currentFileKind.supportsSplitPreview && state.viewMode != .editorOnly {
-                Button {
-                    state.isZoomPopoverPresented.toggle()
-                } label: {
-                    Text("缩放 \(state.previewZoomLabel)")
-                        .foregroundStyle(abs(state.previewZoom - 1.0) > 0.01 ? p.accent : p.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .help("点击调整预览缩放 (⌘+ / ⌘- / ⌥⌘0)")
+                Text("缩放 \(state.previewZoomLabel)")
+                    .foregroundStyle(p.textMuted)
             }
 
             if state.currentFileKind.isMarkdown {
-                Button {
-                    state.isWidthPopoverPresented.toggle()
-                } label: {
-                    Text("宽 \(state.previewWidthLabel)")
-                        .foregroundStyle(p.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .help("点击调整预览行宽")
+                Text("宽 \(state.previewWidthLabel)")
+                    .foregroundStyle(p.textMuted)
             }
 
             if !state.currentFileKind.isBinaryMedia {

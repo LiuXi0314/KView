@@ -174,7 +174,7 @@ struct QuickOpenView: View {
         switch kind {
         case .markdown: return p.textMuted
         case .image: return p.imageIconTint.opacity(0.85)
-        case .pdf: return Color(red: 0.88, green: 0.36, blue: 0.38).opacity(0.90)
+        case .pdf: return p.pdfIconTint
         case .code: return p.codeIconTint.opacity(0.85)
         }
     }
@@ -233,8 +233,11 @@ struct QuickOpenView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 13))
                                 .foregroundStyle(p.textMuted)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Text("清除搜索"))
                     }
 
                     Text("ESC")
@@ -322,16 +325,17 @@ struct QuickOpenView: View {
             }
             .frame(width: 540)
             .background(
-                ZStack {
-                    VisualEffectBackground(material: .popover, blendingMode: .withinWindow)
-                    p.headerBg.opacity(state.theme.isDark ? 0.72 : 0.78)
-                }
+                AccessibleMaterialSurface(
+                    material: .popover,
+                    tintColor: p.headerBg,
+                    tintOpacity: state.theme.isDark ? 0.72 : 0.78
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .shadow(color: Color.black.opacity(state.theme.isDark ? 0.48 : 0.20), radius: 26, y: 12)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(p.hairline, lineWidth: 1)
+                    .strokeBorder(p.accent.opacity(0.45), lineWidth: 1.2)
             )
             .padding(.top, 76)
         }

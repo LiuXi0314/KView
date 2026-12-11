@@ -11,15 +11,23 @@ private final class FloatingOutlineHoverController: ObservableObject {
 
         if hovering {
             if !isExpanded {
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     isExpanded = true
+                } else {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                        isExpanded = true
+                    }
                 }
             }
         } else if !isPinned {
             let item = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
-                withAnimation(.easeOut(duration: 0.16)) {
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     self.isExpanded = false
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        self.isExpanded = false
+                    }
                 }
             }
             collapseWorkItem = item
@@ -30,16 +38,22 @@ private final class FloatingOutlineHoverController: ObservableObject {
     func collapseNow() {
         collapseWorkItem?.cancel()
         collapseWorkItem = nil
-        withAnimation(.easeOut(duration: 0.16)) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             isExpanded = false
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                isExpanded = false
+            }
         }
     }
 }
 
-/// Gemini-style right-edge miniature outline bar that expands into a full TOC popover on hover.
+/// Gemini-style right-edge miniature outline bar that expands into a full TOC popover on hover or click.
 struct FloatingOutlineView: View {
     @ObservedObject var state: AppState
     @StateObject private var hoverController = FloatingOutlineHoverController()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var p: ThemePalette { state.theme.palette }
 
@@ -72,7 +86,7 @@ struct FloatingOutlineView: View {
             ZStack(alignment: .trailing) {
                 if showExpandedPanel {
                     expandedPanel
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
                 } else {
                     miniatureRail
                         .transition(.opacity)
@@ -96,26 +110,32 @@ struct FloatingOutlineView: View {
         let displayHeadings = Array(headings.prefix(36))
         let currentID = activeHeadingID
 
-        return VStack(alignment: .trailing, spacing: 6) {
-            ForEach(displayHeadings) { item in
-                let isActive = (item.id == currentID)
-                Capsule(style: .continuous)
-                    .fill(isActive ? p.accent : tickColor(for: item.level))
-                    .frame(width: tickWidth(for: item.level, active: isActive), height: item.level == 1 ? 2.5 : 2.0)
+        return Button {
+            hoverController.handleHover(true, isPinned: state.isOutlinePinned)
+        } label: {
+            VStack(alignment: .trailing, spacing: 6) {
+                ForEach(displayHeadings) { item in
+                    let isActive = (item.id == currentID)
+                    Capsule(style: .continuous)
+                        .fill(isActive ? p.accent : tickColor(for: item.level))
+                        .frame(width: tickWidth(for: item.level, active: isActive), height: item.level == 1 ? 2.5 : 2.0)
+                }
             }
+            .padding(.vertical, 10)
+            .padding(.horizontal, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(reduceTransparency ? p.sidebarBg : (state.theme.isDark ? Color.black.opacity(0.22) : Color.white.opacity(0.72)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(p.hairline, lineWidth: 0.75)
+                    )
+            )
+            .contentShape(Rectangle().inset(by: -8))
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(state.theme.isDark ? Color.black.opacity(0.22) : Color.white.opacity(0.72))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(p.hairline, lineWidth: 0.75)
-                )
-        )
-        .contentShape(Rectangle().inset(by: -8))
-        .help("悬停展开文档大纲 (⌥⌘O 固定/收起)")
+        .buttonStyle(.plain)
+        .help("悬停或点击展开文档大纲 (⌥⌘O 固定/收起)")
+        .accessibilityLabel(Text("展开文档大纲"))
     }
 
     private func tickWidth(for level: Int, active: Bool) -> CGFloat {
@@ -162,14 +182,18 @@ struct FloatingOutlineView: View {
                 Spacer()
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    if reduceMotion {
                         state.isOutlinePinned.toggle()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            state.isOutlinePinned.toggle()
+                        }
                     }
                 } label: {
                     Image(systemName: state.isOutlinePinned ? "pin.fill" : "pin")
-                        .font(.system(size: 11))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(state.isOutlinePinned ? p.accent : p.textMuted)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .fill(state.isOutlinePinned ? p.accentSoftBg : Color.clear)
@@ -207,10 +231,11 @@ struct FloatingOutlineView: View {
         }
         .frame(width: 248)
         .background(
-            ZStack {
-                VisualEffectBackground(material: .popover, blendingMode: .withinWindow)
-                p.sidebarBg.opacity(state.theme.isDark ? 0.86 : 0.90)
-            }
+            AccessibleMaterialSurface(
+                material: .popover,
+                tintColor: p.sidebarBg,
+                tintOpacity: state.theme.isDark ? 0.86 : 0.90
+            )
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(

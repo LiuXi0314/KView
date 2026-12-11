@@ -405,8 +405,8 @@ private struct SplitPaneHeaderBar: View {
                         }
 
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(p.textMuted.opacity(0.75))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(p.textMuted.opacity(0.80))
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -532,9 +532,9 @@ private struct MiniPaneIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
+                .font(.system(size: 11, weight: isActive ? .semibold : .regular))
                 .foregroundStyle(isActive ? palette.accent : (hover.isHovered ? palette.textPrimary : palette.textMuted))
-                .frame(width: 21, height: 21)
+                .frame(width: 24, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(isActive ? palette.accentSoftBg : (hover.isHovered ? palette.surfaceHover : Color.clear))

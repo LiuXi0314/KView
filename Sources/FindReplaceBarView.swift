@@ -7,6 +7,7 @@ private struct SearchField: NSViewRepresentable {
     var focusRequestID: UUID
     var shouldAutoFocus: Bool
     var theme: AppTheme
+    var onFocusChange: (Bool) -> Void = { _ in }
     var onCommit: (Bool) -> Void // shiftPressed
     var onEscape: () -> Void
 
@@ -27,7 +28,9 @@ private struct SearchField: NSViewRepresentable {
         context.coordinator.lastFocusID = focusRequestID
         if shouldAutoFocus {
             DispatchQueue.main.async {
-                field.window?.makeFirstResponder(field)
+                if field.window?.makeFirstResponder(field) == true {
+                    onFocusChange(true)
+                }
                 field.currentEditor()?.selectAll(nil)
             }
         }
@@ -43,7 +46,9 @@ private struct SearchField: NSViewRepresentable {
         if shouldAutoFocus && context.coordinator.lastFocusID != focusRequestID {
             context.coordinator.lastFocusID = focusRequestID
             DispatchQueue.main.async {
-                field.window?.makeFirstResponder(field)
+                if field.window?.makeFirstResponder(field) == true {
+                    onFocusChange(true)
+                }
                 field.currentEditor()?.selectAll(nil)
             }
         }
@@ -55,6 +60,14 @@ private struct SearchField: NSViewRepresentable {
 
         init(_ parent: SearchField) {
             self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.onFocusChange(true)
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onFocusChange(false)
         }
 
         func controlTextDidChange(_ obj: Notification) {
@@ -77,8 +90,15 @@ private struct SearchField: NSViewRepresentable {
     }
 }
 
+private final class FindBarFocusState: ObservableObject {
+    @Published var isFindFocused: Bool = false
+    @Published var isReplaceFocused: Bool = false
+}
+
 struct FindReplaceBarView: View {
     @ObservedObject var state: AppState
+    @StateObject private var focusState = FindBarFocusState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var p: ThemePalette { state.theme.palette }
 
@@ -94,14 +114,18 @@ struct FindReplaceBarView: View {
             // Find row
             HStack(spacing: 6) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
+                    if reduceMotion {
                         state.isReplaceVisible.toggle()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            state.isReplaceVisible.toggle()
+                        }
                     }
                 } label: {
                     Image(systemName: state.isReplaceVisible ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(p.textMuted)
-                        .frame(width: 16, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -115,6 +139,7 @@ struct FindReplaceBarView: View {
                         focusRequestID: state.findFocusRequestID,
                         shouldAutoFocus: true,
                         theme: state.theme,
+                        onFocusChange: { focusState.isFindFocused = $0 },
                         onCommit: { shift in
                             if shift { state.findPrevious() } else { state.findNext() }
                         },
@@ -138,13 +163,13 @@ struct FindReplaceBarView: View {
                         .fill(p.editorBg)
                         .overlay(
                             RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(p.hairline, lineWidth: 1)
+                                .strokeBorder(focusState.isFindFocused ? p.accent : p.hairline, lineWidth: focusState.isFindFocused ? 1.5 : 1)
                         )
                 )
 
                 Text(matchSummary)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(state.findQuery.isEmpty ? p.textMuted : (state.findMatchRanges.isEmpty ? Color(red: 0.88, green: 0.42, blue: 0.46) : p.textSecondary))
+                    .foregroundStyle(state.findQuery.isEmpty ? p.textMuted : (state.findMatchRanges.isEmpty ? p.dangerText : p.textSecondary))
                     .frame(minWidth: 44, alignment: .center)
 
                 Button {
@@ -153,7 +178,7 @@ struct FindReplaceBarView: View {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(state.findMatchRanges.isEmpty ? p.textMuted.opacity(0.4) : p.textSecondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -167,7 +192,7 @@ struct FindReplaceBarView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(state.findMatchRanges.isEmpty ? p.textMuted.opacity(0.4) : p.textSecondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -179,9 +204,9 @@ struct FindReplaceBarView: View {
                     state.closeFindBar()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(p.textMuted)
-                        .frame(width: 20, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -192,7 +217,7 @@ struct FindReplaceBarView: View {
             // Replace row
             if state.isReplaceVisible {
                 HStack(spacing: 6) {
-                    Spacer().frame(width: 16)
+                    Spacer().frame(width: 24)
 
                     HStack(spacing: 4) {
                         SearchField(
@@ -201,6 +226,7 @@ struct FindReplaceBarView: View {
                             focusRequestID: state.findFocusRequestID,
                             shouldAutoFocus: false,
                             theme: state.theme,
+                            onFocusChange: { focusState.isReplaceFocused = $0 },
                             onCommit: { _ in
                                 state.replaceCurrentMatch()
                             },
@@ -217,7 +243,7 @@ struct FindReplaceBarView: View {
                             .fill(p.editorBg)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(p.hairline, lineWidth: 1)
+                                    .strokeBorder(focusState.isReplaceFocused ? p.accent : p.hairline, lineWidth: focusState.isReplaceFocused ? 1.5 : 1)
                             )
                     )
 
@@ -250,10 +276,11 @@ struct FindReplaceBarView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(
-            ZStack {
-                VisualEffectBackground(material: .popover, blendingMode: .withinWindow)
-                p.headerBg.opacity(state.theme.isDark ? 0.74 : 0.80)
-            }
+            AccessibleMaterialSurface(
+                material: .popover,
+                tintColor: p.headerBg,
+                tintOpacity: state.theme.isDark ? 0.74 : 0.80
+            )
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .shadow(color: Color.black.opacity(state.theme.isDark ? 0.44 : 0.16), radius: 14, y: 5)
             .overlay(
@@ -267,8 +294,8 @@ struct FindReplaceBarView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
+                .frame(minWidth: 22, minHeight: 20)
+                .padding(.horizontal, 3)
                 .background(
                     RoundedRectangle(cornerRadius: 4)
                         .fill(isActive ? p.accentSoftBg : Color.clear)
@@ -277,5 +304,6 @@ struct FindReplaceBarView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(Text(help))
     }
 }

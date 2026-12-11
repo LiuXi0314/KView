@@ -11,10 +11,11 @@ struct SidebarView: View {
         filesTabContent
             .padding(.top, 6)
             .background(
-                ZStack {
-                    VisualEffectBackground(material: .sidebar, blendingMode: .withinWindow)
-                    p.sidebarBg.opacity(state.theme.isDark ? 0.72 : 0.65)
-                }
+                AccessibleMaterialSurface(
+                    material: .sidebar,
+                    tintColor: p.sidebarBg,
+                    tintOpacity: state.theme.isDark ? 0.72 : 0.65
+                )
             )
     }
 
@@ -227,7 +228,7 @@ private struct SidebarHeaderButton: View {
             Image(systemName: systemName)
                 .font(.system(size: 12))
                 .foregroundStyle(hover.isHovered ? palette.textPrimary : palette.textMuted)
-                .frame(width: 24, height: 24)
+                .frame(width: 26, height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(hover.isHovered ? palette.surfaceHover : Color.clear)
@@ -268,9 +269,16 @@ private struct FlatSidebarRowView: View {
         switch kind {
         case .markdown: return palette.textMuted
         case .image: return palette.imageIconTint.opacity(0.90)
-        case .pdf: return Color(red: 0.88, green: 0.36, blue: 0.38).opacity(0.90)
+        case .pdf: return palette.pdfIconTint
         case .code: return palette.codeIconTint.opacity(0.90)
         }
+    }
+
+    private func treeLeadingIndent(depth: Int, extra: CGFloat) -> CGFloat {
+        let base: CGFloat = depth <= 4
+            ? CGFloat(depth) * 12
+            : CGFloat(48 + min(depth - 4, 5) * 6)
+        return base + extra
     }
 
     var body: some View {
@@ -301,7 +309,7 @@ private struct FlatSidebarRowView: View {
                         .truncationMode(.middle)
                     Spacer()
                 }
-                .padding(.leading, CGFloat(row.depth) * 12 + 6)
+                .padding(.leading, treeLeadingIndent(depth: row.depth, extra: 6))
                 .padding(.trailing, 8)
                 .padding(.vertical, 5)
                 .background(
@@ -345,11 +353,11 @@ private struct FlatSidebarRowView: View {
                     Spacer()
                     if isCompanion {
                         Image(systemName: "square.split.2x1")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(palette.accent.opacity(0.75))
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.accent.opacity(0.85))
                     }
                 }
-                .padding(.leading, CGFloat(row.depth) * 12 + 22)
+                .padding(.leading, treeLeadingIndent(depth: row.depth, extra: 22))
                 .padding(.trailing, 8)
                 .padding(.vertical, 5)
                 .background(
@@ -383,7 +391,7 @@ private struct FlatSidebarRowView: View {
                     .italic()
                 Spacer()
             }
-            .padding(.leading, CGFloat(row.depth) * 12 + 22)
+            .padding(.leading, treeLeadingIndent(depth: row.depth, extra: 22))
             .padding(.trailing, 8)
             .padding(.vertical, 4)
 
@@ -447,7 +455,7 @@ private struct FlatSidebarRowView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.textMuted)
                         .frame(width: 11)
                     Image(systemName: iconName(for: node.fileKind))

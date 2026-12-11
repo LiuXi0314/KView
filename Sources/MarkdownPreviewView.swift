@@ -684,7 +684,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
     }
 
-    private static let resolvedHTMLTemplate: String = htmlTemplate.replacingOccurrences(
+    static let resolvedHTMLTemplate: String = htmlTemplate.replacingOccurrences(
         of: "__DIAGRAM_RENDERERS_SCRIPT__",
         with: DiagramRenderers.script
     )
@@ -705,7 +705,7 @@ struct MarkdownPreviewView: NSViewRepresentable {
         --text: #DFE5F0;
         --heading: #F1F4FA;
         --strong: #F5F7FC;
-        --muted: #98A2B5;
+        --muted: #A0AABF;
         --accent: #77ADFF;
         --quote-bg: rgba(119, 173, 255, 0.10);
         --quote-text: #C8D0E0;
@@ -716,14 +716,109 @@ struct MarkdownPreviewView: NSViewRepresentable {
         --code-text: #DFE5F0;
         --table-stripe: rgba(255, 255, 255, 0.03);
         --uml-bg: #242934;
+        --pair-active-bg: rgba(111, 166, 255, 0.16);
+        --md-highlight-bg: rgba(245, 194, 66, 0.28);
         --tok-kw: #C982E0;
         --tok-str: #9EC881;
-        --tok-com: #8A94A7;
+        --tok-com: #8E98AC;
         --tok-num: #D7A16E;
         --tok-type: #E8C582;
         --tok-fn: #6AB5F3;
         --tok-prop: #5FBCC8;
         --tok-tag: #E4747D;
+      }
+      html[data-theme="nord"] {
+        color-scheme: dark;
+        --bg: #2E3440;
+        --surface: #3B4252;
+        --border: #4C566A;
+        --subtle-border: rgba(216, 222, 233, 0.10);
+        --text: #ECEFF4;
+        --heading: #F5F7FA;
+        --strong: #FFFFFF;
+        --muted: #A8B4CA;
+        --accent: #88C0D0;
+        --quote-bg: rgba(136, 192, 208, 0.11);
+        --quote-text: #D8DEE9;
+        --inline-code-bg: rgba(216, 222, 233, 0.10);
+        --inline-code-text: #EBCB8B;
+        --code-bg: #262B36;
+        --code-header: #2B303C;
+        --code-text: #ECEFF4;
+        --table-stripe: rgba(216, 222, 233, 0.035);
+        --uml-bg: #272C36;
+        --pair-active-bg: rgba(136, 192, 208, 0.17);
+        --md-highlight-bg: rgba(235, 203, 139, 0.26);
+        --tok-kw: #B48EAD;
+        --tok-str: #A3BE8C;
+        --tok-com: #8C9BB6;
+        --tok-num: #D08770;
+        --tok-type: #EBCB8B;
+        --tok-fn: #88C0D0;
+        --tok-prop: #8FBCBB;
+        --tok-tag: #BF616A;
+      }
+      html[data-theme="forest"] {
+        color-scheme: dark;
+        --bg: #29312D;
+        --surface: #343E39;
+        --border: #46534C;
+        --subtle-border: rgba(227, 219, 200, 0.10);
+        --text: #E3DBC8;
+        --heading: #F1EAD8;
+        --strong: #F7F1E1;
+        --muted: #A0AEA2;
+        --accent: #A7C080;
+        --quote-bg: rgba(167, 192, 128, 0.11);
+        --quote-text: #C4BCAA;
+        --inline-code-bg: rgba(227, 219, 200, 0.095);
+        --inline-code-text: #DBBC7F;
+        --code-bg: #232A27;
+        --code-header: #272F2B;
+        --code-text: #E3DBC8;
+        --table-stripe: rgba(227, 219, 200, 0.03);
+        --uml-bg: #242B28;
+        --pair-active-bg: rgba(167, 192, 128, 0.17);
+        --md-highlight-bg: rgba(219, 188, 127, 0.26);
+        --tok-kw: #D699B6;
+        --tok-str: #A7C080;
+        --tok-com: #8D9B91;
+        --tok-num: #E69875;
+        --tok-type: #DBBC7F;
+        --tok-fn: #7FBBB3;
+        --tok-prop: #83C092;
+        --tok-tag: #E67E80;
+      }
+      html[data-theme="midnight"] {
+        color-scheme: dark;
+        --bg: #1A1D2A;
+        --surface: #23283B;
+        --border: #333A56;
+        --subtle-border: rgba(169, 180, 214, 0.11);
+        --text: #DCE3F8;
+        --heading: #EEF2FF;
+        --strong: #FFFFFF;
+        --muted: #8E9AC0;
+        --accent: #7AA2F7;
+        --quote-bg: rgba(122, 162, 247, 0.11);
+        --quote-text: #A9B4D6;
+        --inline-code-bg: rgba(122, 162, 247, 0.12);
+        --inline-code-text: #E0AF68;
+        --code-bg: #151823;
+        --code-header: #191C29;
+        --code-text: #DCE3F8;
+        --table-stripe: rgba(169, 180, 214, 0.035);
+        --uml-bg: #161924;
+        --pair-active-bg: rgba(122, 162, 247, 0.18);
+        --md-highlight-bg: rgba(224, 175, 104, 0.26);
+        --tok-kw: #BB9AF7;
+        --tok-str: #9ECE6A;
+        --tok-com: #7D89AE;
+        --tok-num: #FF9E64;
+        --tok-type: #E0AF68;
+        --tok-fn: #7AA2F7;
+        --tok-prop: #7DCFFF;
+        --tok-tag: #F7768E;
       }
       html[data-theme="light"] {
         color-scheme: light;
@@ -734,8 +829,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         --text: #252A35;
         --heading: #161B26;
         --strong: #131822;
-        --muted: #667081;
-        --accent: #2262D8;
+        --muted: #586273;
+        --accent: #1E58C8;
         --quote-bg: rgba(34, 98, 216, 0.06);
         --quote-text: #475569;
         --inline-code-bg: rgba(15, 23, 42, 0.065);
@@ -745,9 +840,18 @@ struct MarkdownPreviewView: NSViewRepresentable {
         --code-text: #252A35;
         --table-stripe: rgba(15, 23, 42, 0.024);
         --uml-bg: #EFF2F7;
+        --pair-active-bg: rgba(37, 99, 235, 0.10);
+        --md-highlight-bg: rgba(245, 184, 46, 0.36);
+        --svg-node-bg: #FFFFFF;
+        --svg-node-border: #CBD5E1;
+        --svg-lane-bg: #EEF2F8;
+        --svg-title-text: #1E293B;
+        --svg-sub-text: #475569;
+        --svg-cluster-fill: rgba(37, 99, 235, 0.045);
+        --svg-cluster-stroke: #94A3B8;
         --tok-kw: #9636A4;
         --tok-str: #1D7C38;
-        --tok-com: #747E90;
+        --tok-com: #5B6578;
         --tok-num: #B0540C;
         --tok-type: #966605;
         --tok-fn: #2064CE;
@@ -763,8 +867,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
         --text: #332B23;
         --heading: #231C15;
         --strong: #1E1812;
-        --muted: #786857;
-        --accent: #A45324;
+        --muted: #635445;
+        --accent: #94471C;
         --quote-bg: rgba(164, 83, 36, 0.075);
         --quote-text: #5B4E40;
         --inline-code-bg: rgba(71, 54, 31, 0.08);
@@ -774,14 +878,99 @@ struct MarkdownPreviewView: NSViewRepresentable {
         --code-text: #332B23;
         --table-stripe: rgba(71, 54, 31, 0.03);
         --uml-bg: #EFE8D8;
+        --pair-active-bg: rgba(164, 83, 36, 0.11);
+        --md-highlight-bg: rgba(245, 184, 46, 0.36);
+        --svg-node-bg: #FAF5EB;
+        --svg-node-border: #CFC3AC;
+        --svg-lane-bg: #EDE5D4;
+        --svg-title-text: #2B231B;
+        --svg-sub-text: #4E4032;
+        --svg-cluster-fill: rgba(164, 83, 36, 0.055);
+        --svg-cluster-stroke: #B5A58B;
         --tok-kw: #883C7C;
         --tok-str: #3A773C;
-        --tok-com: #8B7C6B;
+        --tok-com: #6B5D4E;
         --tok-num: #AE571D;
         --tok-type: #956615;
         --tok-fn: #2D6496;
         --tok-prop: #257474;
         --tok-tag: #B43732;
+      }
+      html[data-theme="sage"] {
+        color-scheme: light;
+        --bg: #EEF4EF;
+        --surface: #E3ECE5;
+        --border: #CFDDD2;
+        --subtle-border: rgba(31, 61, 43, 0.09);
+        --text: #1F2E26;
+        --heading: #14221B;
+        --strong: #101B15;
+        --muted: #4B6155;
+        --accent: #1B6B4A;
+        --quote-bg: rgba(35, 122, 87, 0.075);
+        --quote-text: #3E5448;
+        --inline-code-bg: rgba(31, 61, 43, 0.075);
+        --inline-code-text: #1F6E3D;
+        --code-bg: #E5EEE7;
+        --code-header: #DCE7DF;
+        --code-text: #1F2E26;
+        --table-stripe: rgba(31, 61, 43, 0.028);
+        --uml-bg: #E8F0EA;
+        --pair-active-bg: rgba(35, 122, 87, 0.12);
+        --md-highlight-bg: rgba(235, 200, 74, 0.36);
+        --svg-node-bg: #F7FBF8;
+        --svg-node-border: #BED0C3;
+        --svg-lane-bg: #E1ECE4;
+        --svg-title-text: #14221B;
+        --svg-sub-text: #3E5448;
+        --svg-cluster-fill: rgba(35, 122, 87, 0.055);
+        --svg-cluster-stroke: #95B29F;
+        --tok-kw: #7D3B8A;
+        --tok-str: #1F6E3D;
+        --tok-com: #52685B;
+        --tok-num: #B05717;
+        --tok-type: #8D6412;
+        --tok-fn: #1B667D;
+        --tok-prop: #1E7569;
+        --tok-tag: #BA3A3A;
+      }
+      html[data-theme="rose"] {
+        color-scheme: light;
+        --bg: #FAF4ED;
+        --surface: #F2E9E1;
+        --border: #E5D9CE;
+        --subtle-border: rgba(87, 56, 71, 0.09);
+        --text: #39324B;
+        --heading: #292338;
+        --strong: #211C2E;
+        --muted: #625A73;
+        --accent: #9A3D58;
+        --quote-bg: rgba(180, 99, 122, 0.075);
+        --quote-text: #5B526E;
+        --inline-code-bg: rgba(87, 56, 71, 0.075);
+        --inline-code-text: #9E4761;
+        --code-bg: #F3EBE3;
+        --code-header: #EBE1D7;
+        --code-text: #39324B;
+        --table-stripe: rgba(87, 56, 71, 0.028);
+        --uml-bg: #F5EDE6;
+        --pair-active-bg: rgba(180, 99, 122, 0.12);
+        --md-highlight-bg: rgba(234, 157, 52, 0.28);
+        --svg-node-bg: #FFFBF7;
+        --svg-node-border: #DFCFC3;
+        --svg-lane-bg: #EFE5DC;
+        --svg-title-text: #292338;
+        --svg-sub-text: #5B526E;
+        --svg-cluster-fill: rgba(180, 99, 122, 0.055);
+        --svg-cluster-stroke: #C8B2B8;
+        --tok-kw: #907AA9;
+        --tok-str: #286983;
+        --tok-com: #68607A;
+        --tok-num: #EA9D34;
+        --tok-type: #C27A22;
+        --tok-fn: #B4637A;
+        --tok-prop: #56949F;
+        --tok-tag: #C24D64;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -917,16 +1106,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
       .code-line:hover { background: var(--table-stripe); }
       .code-line.code-has-pair { cursor: pointer; }
       .code-line.code-pair-head, .code-line.code-pair-tail {
-        background: rgba(111, 166, 255, 0.16);
+        background: var(--pair-active-bg);
         box-shadow: inset 2px 0 0 var(--accent);
-      }
-      html[data-theme="light"] .code-line.code-pair-head,
-      html[data-theme="light"] .code-line.code-pair-tail {
-        background: rgba(37, 99, 235, 0.10);
-      }
-      html[data-theme="sepia"] .code-line.code-pair-head,
-      html[data-theme="sepia"] .code-line.code-pair-tail {
-        background: rgba(164, 83, 36, 0.11);
       }
       .code-pair-guide {
         position: absolute;
@@ -1019,60 +1200,33 @@ struct MarkdownPreviewView: NSViewRepresentable {
         user-select: none;
       }
       .uml-zval:hover { color: var(--accent); }
-      html[data-theme="light"] .uml-box svg rect[fill="#1C1F2B"],
-      html[data-theme="light"] .uml-box svg rect[fill="#1B1D26"],
-      html[data-theme="light"] .uml-box svg rect[fill="#1E212E"],
-      html[data-theme="light"] .uml-box svg polygon[fill="#1E212E"] {
-        fill: #FFFFFF;
-        stroke: #CBD5E1;
+      html[data-scheme="light"] .uml-box svg rect[fill="#1C1F2B"],
+      html[data-scheme="light"] .uml-box svg rect[fill="#1B1D26"],
+      html[data-scheme="light"] .uml-box svg rect[fill="#1E212E"],
+      html[data-scheme="light"] .uml-box svg polygon[fill="#1E212E"] {
+        fill: var(--svg-node-bg);
+        stroke: var(--svg-node-border);
       }
-      html[data-theme="light"] .uml-box svg path[fill="#232736"] { fill: #EEF2F8; }
-      html[data-theme="light"] .uml-box svg rect[fill="#1B1D27"],
-      html[data-theme="light"] .uml-box svg rect[fill="#1C1E28"] {
-        fill: #FFFFFF;
-        stroke: #CBD5E1;
+      html[data-scheme="light"] .uml-box svg path[fill="#232736"] { fill: var(--svg-lane-bg); }
+      html[data-scheme="light"] .uml-box svg path[fill="#13141A"] { fill: var(--uml-bg); }
+      html[data-scheme="light"] .uml-box svg rect[fill="#1B1D27"],
+      html[data-scheme="light"] .uml-box svg rect[fill="#1C1E28"] {
+        fill: var(--svg-node-bg);
+        stroke: var(--svg-node-border);
       }
-      html[data-theme="light"] .uml-box svg rect[stroke-dasharray="5 4"] {
-        fill: #2563EB;
-        fill-opacity: 0.045;
-        stroke: #94A3B8;
+      html[data-scheme="light"] .uml-box svg rect[stroke-dasharray="5 4"] {
+        fill: var(--svg-cluster-fill);
+        fill-opacity: 1;
+        stroke: var(--svg-cluster-stroke);
       }
-      html[data-theme="light"] .uml-box svg text[fill="#E6E9F4"],
-      html[data-theme="light"] .uml-box svg text[fill="#EEF0F8"] { fill: #1E293B; }
-      html[data-theme="light"] .uml-box svg text[fill="#C8CDD9"],
-      html[data-theme="light"] .uml-box svg text[fill="#B7C5E8"],
-      html[data-theme="light"] .uml-box svg text[fill="#A9B1D6"],
-      html[data-theme="light"] .uml-box svg text[fill="#B6C2E8"],
-      html[data-theme="light"] .uml-box svg text[fill="#8B96B8"],
-      html[data-theme="light"] .uml-box svg text[fill="#9AA2BC"] { fill: #475569; }
-      html[data-theme="light"] .uml-box svg path[fill="#13141A"] { fill: #EFF2F7; }
-      html[data-theme="sepia"] .uml-box svg rect[fill="#1C1F2B"],
-      html[data-theme="sepia"] .uml-box svg rect[fill="#1B1D26"],
-      html[data-theme="sepia"] .uml-box svg rect[fill="#1E212E"],
-      html[data-theme="sepia"] .uml-box svg polygon[fill="#1E212E"] {
-        fill: #FAF5EB;
-        stroke: #CFC3AC;
-      }
-      html[data-theme="sepia"] .uml-box svg path[fill="#232736"] { fill: #EDE5D4; }
-      html[data-theme="sepia"] .uml-box svg path[fill="#13141A"] { fill: #EFE8D8; }
-      html[data-theme="sepia"] .uml-box svg rect[fill="#1B1D27"],
-      html[data-theme="sepia"] .uml-box svg rect[fill="#1C1E28"] {
-        fill: #FAF5EB;
-        stroke: #CFC3AC;
-      }
-      html[data-theme="sepia"] .uml-box svg rect[stroke-dasharray="5 4"] {
-        fill: #A45324;
-        fill-opacity: 0.055;
-        stroke: #B5A58B;
-      }
-      html[data-theme="sepia"] .uml-box svg text[fill="#E6E9F4"],
-      html[data-theme="sepia"] .uml-box svg text[fill="#EEF0F8"] { fill: #2B231B; }
-      html[data-theme="sepia"] .uml-box svg text[fill="#C8CDD9"],
-      html[data-theme="sepia"] .uml-box svg text[fill="#B7C5E8"],
-      html[data-theme="sepia"] .uml-box svg text[fill="#A9B1D6"],
-      html[data-theme="sepia"] .uml-box svg text[fill="#B6C2E8"],
-      html[data-theme="sepia"] .uml-box svg text[fill="#8B96B8"],
-      html[data-theme="sepia"] .uml-box svg text[fill="#9AA2BC"] { fill: #4E4032; }
+      html[data-scheme="light"] .uml-box svg text[fill="#E6E9F4"],
+      html[data-scheme="light"] .uml-box svg text[fill="#EEF0F8"] { fill: var(--svg-title-text); }
+      html[data-scheme="light"] .uml-box svg text[fill="#C8CDD9"],
+      html[data-scheme="light"] .uml-box svg text[fill="#B7C5E8"],
+      html[data-scheme="light"] .uml-box svg text[fill="#A9B1D6"],
+      html[data-scheme="light"] .uml-box svg text[fill="#B6C2E8"],
+      html[data-scheme="light"] .uml-box svg text[fill="#8B96B8"],
+      html[data-scheme="light"] .uml-box svg text[fill="#9AA2BC"] { fill: var(--svg-sub-text); }
       table {
         width: 100%;
         border-collapse: collapse;
@@ -1169,16 +1323,8 @@ struct MarkdownPreviewView: NSViewRepresentable {
       .tree-row.tree-head, .tree-row.tree-tail { cursor: pointer; }
       .tree-node.pair-active > .tree-row.tree-head,
       .tree-node.pair-active > .tree-children > .tree-row.tree-tail {
-        background: rgba(111, 166, 255, 0.17);
+        background: var(--pair-active-bg);
         box-shadow: inset 2px 0 0 var(--accent);
-      }
-      html[data-theme="light"] .tree-node.pair-active > .tree-row.tree-head,
-      html[data-theme="light"] .tree-node.pair-active > .tree-children > .tree-row.tree-tail {
-        background: rgba(37, 99, 235, 0.10);
-      }
-      html[data-theme="sepia"] .tree-node.pair-active > .tree-row.tree-head,
-      html[data-theme="sepia"] .tree-node.pair-active > .tree-children > .tree-row.tree-tail {
-        background: rgba(164, 83, 36, 0.11);
       }
       .tree-node.pair-active > .tree-row.tree-head .tree-brace,
       .tree-node.pair-active > .tree-children > .tree-row.tree-tail .tree-brace {
@@ -1302,14 +1448,10 @@ struct MarkdownPreviewView: NSViewRepresentable {
       .md-alert-caution .md-alert-title { color: #DC4C46; }
       /* Highlight, MathML & Footnotes */
       mark.md-highlight {
-        background: rgba(245, 194, 66, 0.28);
+        background: var(--md-highlight-bg);
         color: inherit;
         padding: 1px 4px;
         border-radius: 4px;
-      }
-      html[data-theme="light"] mark.md-highlight,
-      html[data-theme="sepia"] mark.md-highlight {
-        background: rgba(245, 184, 46, 0.36);
       }
       .math-block {
         margin: 1.05em 0;
@@ -1411,6 +1553,177 @@ struct MarkdownPreviewView: NSViewRepresentable {
         cursor: pointer;
       }
       .lightbox-btn:hover { background: rgba(255, 255, 255, 0.22); }
+      /* ===== Presentation Mode Styles ===== */
+      html.presentation-mode,
+      html.presentation-mode body {
+        font-size: calc(20px * var(--pres-scale, 1));
+        line-height: 1.65;
+        height: 100%;
+      }
+      html.presentation-mode:not(.pres-continuous),
+      html.presentation-mode:not(.pres-continuous) body {
+        overflow: hidden;
+      }
+      html.presentation-mode #content {
+        max-width: none;
+        padding: 0;
+        margin: 0;
+        width: 100%;
+        min-height: 100vh;
+      }
+      html.presentation-mode.pres-continuous #content {
+        max-width: 1060px;
+        margin: 0 auto;
+        padding: 56px 56px 120px;
+      }
+      .pres-stage {
+        width: 100vw;
+        height: 100vh;
+        overflow-y: auto;
+        overflow-x: hidden;
+        padding: 56px 7vw 76px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      .pres-slide {
+        width: 100%;
+        max-width: 1180px;
+        margin: auto 0;
+        animation: presSlideIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      .pres-slide.pres-from-prev {
+        animation-name: presSlideInPrev;
+      }
+      @keyframes presSlideIn {
+        from { opacity: 0; transform: translateY(10px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes presSlideInPrev {
+        from { opacity: 0; transform: translateY(-10px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .pres-slide > *:first-child { margin-top: 0 !important; }
+      .pres-slide > *:last-child { margin-bottom: 0 !important; }
+      .pres-slide h1 { font-size: 2.05em; border-bottom-width: 2px; margin-bottom: 0.55em; }
+      .pres-slide h2 { font-size: 1.55em; margin-bottom: 0.5em; }
+      .pres-slide h3 { font-size: 1.24em; }
+      .pres-slide pre code { font-size: 0.78em; }
+      .pres-slide table { font-size: 0.90em; }
+      .pres-slide.pres-cover {
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 56vh;
+      }
+      .pres-slide.pres-cover h1 {
+        font-size: 2.65em;
+        border-bottom: none;
+        padding-bottom: 0;
+        margin-bottom: 0.35em;
+        letter-spacing: -0.015em;
+      }
+      .pres-slide.pres-cover h2 {
+        font-size: 1.85em;
+        border-bottom: none;
+        padding-bottom: 0;
+        margin-bottom: 0.35em;
+      }
+      .pres-slide.pres-cover h1::after,
+      .pres-slide.pres-cover h2::after {
+        content: "";
+        display: block;
+        width: 72px;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--accent);
+        margin: 0.38em auto 0;
+        opacity: 0.9;
+      }
+      .pres-slide.pres-cover p {
+        font-size: 1.12em;
+        color: var(--quote-text);
+        max-width: 780px;
+      }
+      .pres-slide.pres-cover blockquote {
+        text-align: left;
+        max-width: 780px;
+      }
+      .pres-cover-meta {
+        margin-top: 1.4em;
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        justify-content: center;
+      }
+      .pres-meta-pill {
+        padding: 4px 12px;
+        border-radius: 999px;
+        font-size: 0.72em;
+        background: var(--surface);
+        color: var(--muted);
+        border: 1px solid var(--border);
+      }
+      html.presentation-mode .uml-box {
+        padding: 10px 14px 14px;
+        margin: 0.9em 0;
+      }
+      html.presentation-mode .uml-box-header {
+        opacity: 0.18;
+        transition: opacity 0.16s ease;
+        margin-bottom: 6px;
+      }
+      html.presentation-mode .uml-box:hover .uml-box-header {
+        opacity: 1;
+      }
+      html.presentation-mode .uml-box svg {
+        max-height: 58vh;
+        max-width: 100%;
+        width: auto;
+        height: auto;
+      }
+      html.presentation-mode img:not(#img-lightbox-target) {
+        max-height: 60vh;
+        width: auto;
+        max-width: 100%;
+        object-fit: contain;
+        display: block;
+        margin-left: auto;
+        margin-right: auto;
+      }
+      html.presentation-mode[data-theme="sepia"] .pres-slide.pres-cover h1,
+      html.presentation-mode[data-theme="rose"] .pres-slide.pres-cover h1 {
+        font-family: "New York", "Songti SC", Georgia, serif;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .pres-slide,
+        .pres-slide.pres-from-prev {
+          animation: none !important;
+        }
+        .ai-diff-flash {
+          animation: none !important;
+          background-color: rgba(119, 173, 255, 0.14);
+          box-shadow: inset 3px 0 0 var(--accent);
+        }
+        h1, h2, h3, h4, h5, h6,
+        img.md-zoomable-img,
+        #img-lightbox-target {
+          transition: none !important;
+        }
+        #img-lightbox {
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          background: rgba(14, 17, 24, 0.94);
+        }
+      }
+      @media (prefers-contrast: more) {
+        pre, .uml-box, .code-file-view, details.frontmatter-card {
+          border-width: 1.5px;
+        }
+        a { text-decoration: underline; }
+      }
     </style>
     </head>
     <body>
@@ -4650,9 +4963,14 @@ struct MarkdownPreviewView: NSViewRepresentable {
         }
       };
 
+      const VALID_THEMES = new Set(["dark", "nord", "forest", "midnight", "light", "sepia", "sage", "rose"]);
+      const LIGHT_THEMES = new Set(["light", "sepia", "sage", "rose"]);
+
       window.setTheme = function(theme) {
-        const normalized = (theme === "light" || theme === "sepia") ? theme : "dark";
+        const normalized = VALID_THEMES.has(theme) ? theme : "dark";
+        const scheme = LIGHT_THEMES.has(normalized) ? "light" : "dark";
         document.documentElement.setAttribute("data-theme", normalized);
+        document.documentElement.setAttribute("data-scheme", scheme);
       };
 
       window.copyCodeBlock = function(btn) {
@@ -4729,13 +5047,320 @@ struct MarkdownPreviewView: NSViewRepresentable {
 
       window.getExportableHTML = function(title) {
         const themeAttr = document.documentElement.getAttribute("data-theme") || "dark";
+        const schemeAttr = document.documentElement.getAttribute("data-scheme") || (LIGHT_THEMES.has(themeAttr) ? "light" : "dark");
         const styleEl = document.querySelector("style");
         const css = styleEl ? styleEl.textContent : "";
         const contentEl = document.getElementById("content");
         const clone = contentEl ? contentEl.cloneNode(true) : document.createElement("article");
         clone.querySelectorAll(".uml-zoom-bar, .code-copy-btn, .tree-toolbar, .tree-path-btn, .pair-jump-pill").forEach(el => el.remove());
-        return `<!DOCTYPE html>\n<html lang="zh-CN" data-theme="${themeAttr}">\n<head>\n<meta charset="UTF-8" />\n<meta name="viewport" content="width=device-width, initial-scale=1.0" />\n<title>${escapeHtml(title || "KView Export")}</title>\n<style>${css}</style>\n</head>\n<body>\n<article id="content" style="max-width:960px">${clone.innerHTML}</article>\n</body>\n</html>`;
+        return `<!DOCTYPE html>\n<html lang="zh-CN" data-theme="${themeAttr}" data-scheme="${schemeAttr}">\n<head>\n<meta charset="UTF-8" />\n<meta name="viewport" content="width=device-width, initial-scale=1.0" />\n<title>${escapeHtml(title || "KView Export")}</title>\n<style>${css}</style>\n</head>\n<body>\n<article id="content" style="max-width:960px">${clone.innerHTML}</article>\n</body>\n</html>`;
       };
+
+      // ===== Presentation Mode Engine =====
+      let _presSlides = [];
+      let _presIndex = 0;
+      let _presEffectiveMode = "hr";
+
+      function parsePresentationFrontmatter(fmLines) {
+        const meta = { title: "", subtitle: "", author: "", date: "" };
+        for (const raw of fmLines) {
+          const kv = raw.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/);
+          if (!kv) continue;
+          const k = kv[1].trim().toLowerCase();
+          const v = kv[2].trim().replace(/^['"]|['"]$/g, "");
+          if (k === "title") meta.title = v;
+          else if (k === "subtitle" || k === "description") meta.subtitle = v;
+          else if (k === "author" || k === "authors") meta.author = v;
+          else if (k === "date") meta.date = v;
+        }
+        return meta;
+      }
+
+      function splitMarkdownForPresentation(md, strategy) {
+        if (!md || !md.trim()) {
+          return {
+            effectiveMode: "hr",
+            slides: [{
+              html: `<div class="empty-hint">空白文档 — 暂无可演示的内容</div>`,
+              title: "空白文档",
+              preview: "",
+              isCover: true
+            }]
+          };
+        }
+
+        const rawLines = md.replace(/\r\n/g, "\n").split("\n");
+        let startIdx = 0;
+        let fmMeta = { title: "", subtitle: "", author: "", date: "" };
+
+        if (rawLines.length >= 3 && rawLines[0].trim() === "---") {
+          let closeIdx = -1;
+          let hasKV = false;
+          for (let k = 1; k < Math.min(rawLines.length, 65); k++) {
+            const t = rawLines[k].trim();
+            if (t === "---" || t === "...") { closeIdx = k; break; }
+            if (/^[A-Za-z0-9_\u4e00-\u9fff.-]+\s*:/.test(t)) hasKV = true;
+          }
+          if (closeIdx > 1 && hasKV) {
+            fmMeta = parsePresentationFrontmatter(rawLines.slice(1, closeIdx));
+            startIdx = closeIdx + 1;
+          }
+        }
+
+        if (strategy === "continuous") {
+          return {
+            effectiveMode: "continuous",
+            slides: [{
+              html: renderMarkdown(md),
+              title: fmMeta.title || "连续滚屏",
+              preview: "",
+              isCover: false
+            }]
+          };
+        }
+
+        _activeFootnotes = new Map();
+        const mainLineObjs = [];
+        let inFence = false;
+        let fenceRe = null;
+
+        for (let idx = startIdx; idx < rawLines.length; idx++) {
+          const line = rawLines[idx];
+          const lineNo = idx + 1;
+          const fm = line.match(/^(`{3,}|~{3,})/);
+          if (fm) {
+            if (!inFence) {
+              inFence = true;
+              fenceRe = new RegExp(`^${fm[1][0] === "~" ? "~" : "`"}{${fm[1].length},}\\s*$`);
+            } else if (fenceRe && fenceRe.test(line)) {
+              inFence = false;
+              fenceRe = null;
+            }
+            mainLineObjs.push({ text: line, lineNo, inFence: true });
+            continue;
+          }
+          if (!inFence) {
+            const fnDef = line.match(/^\[\^([^\]]+)\]:\s*(.*)$/);
+            if (fnDef) {
+              const fnId = fnDef[1].trim();
+              const parts = [fnDef[2]];
+              let endL = lineNo;
+              while (idx + 1 < rawLines.length && (/^\s{2,}\S/.test(rawLines[idx + 1]) || /^\t\S/.test(rawLines[idx + 1]))) {
+                idx++;
+                endL = idx + 1;
+                parts.push(rawLines[idx].trim());
+              }
+              _activeFootnotes.set(fnId, { text: parts.join(" "), startLine: lineNo, endLine: endL });
+              continue;
+            }
+          }
+          mainLineObjs.push({ text: line, lineNo, inFence });
+        }
+
+        const hrIndices = [];
+        const h12Indices = [];
+        const h3Indices = [];
+        for (let k = 0; k < mainLineObjs.length; k++) {
+          const o = mainLineObjs[k];
+          if (o.inFence) continue;
+          const trimmed = o.text.trim();
+          if (/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed)) {
+            hrIndices.push(k);
+          } else if (/^#{1,2}\s+/.test(o.text)) {
+            h12Indices.push(k);
+          } else if (/^###\s+/.test(o.text)) {
+            h3Indices.push(k);
+          }
+        }
+
+        let effectiveMode = "heading";
+        const chunks = [];
+
+        if (strategy === "hr" || (strategy === "auto" && hrIndices.length >= 1)) {
+          effectiveMode = "hr";
+          let cur = [];
+          const hrSet = new Set(hrIndices);
+          for (let k = 0; k < mainLineObjs.length; k++) {
+            if (hrSet.has(k)) {
+              if (cur.some(x => x.text.trim() !== "")) chunks.push(cur);
+              cur = [];
+            } else {
+              cur.push(mainLineObjs[k]);
+            }
+          }
+          if (cur.some(x => x.text.trim() !== "")) chunks.push(cur);
+        } else {
+          effectiveMode = "heading";
+          const splitSet = new Set(h12Indices.length > 0 ? h12Indices : h3Indices);
+          let cur = [];
+          for (let k = 0; k < mainLineObjs.length; k++) {
+            if (splitSet.has(k) && cur.some(x => x.text.trim() !== "")) {
+              chunks.push(cur);
+              cur = [mainLineObjs[k]];
+            } else {
+              cur.push(mainLineObjs[k]);
+            }
+          }
+          if (cur.some(x => x.text.trim() !== "")) chunks.push(cur);
+        }
+
+        if (chunks.length === 0) {
+          chunks.push(mainLineObjs);
+        }
+
+        const slides = chunks.map((chunkObjs, idx) => {
+          _referencedFootnoteOrder = [];
+          let slideHtml = renderMarkdownBlocks(chunkObjs, false);
+          if (_referencedFootnoteOrder.length > 0 && _activeFootnotes.size > 0) {
+            const fnItems = _referencedFootnoteOrder.map(id => {
+              const def = _activeFootnotes.get(id);
+              const safeId = id.replace(/[^A-Za-z0-9_-]/g, "_");
+              const content = def ? parseInline(def.text) : escapeHtml(id);
+              return `<li id="fn-${safeId}">${content}</li>`;
+            }).join("");
+            slideHtml += `\n<section class="footnotes-section"><hr /><ol>${fnItems}</ol></section>`;
+          }
+
+          const tmp = document.createElement("div");
+          tmp.innerHTML = slideHtml;
+          const firstHeading = tmp.querySelector("h1, h2, h3, h4, h5, h6");
+          let title = firstHeading ? (firstHeading.textContent || "").trim() : "";
+          if (!title) {
+            const plain = (tmp.textContent || "").replace(/\s+/g, " ").trim();
+            title = plain ? plain.slice(0, 36) : `第 ${idx + 1} 页`;
+          }
+
+          const hasHeavy = !!tmp.querySelector("pre, table, ul, ol, .uml-box, img, .math-block");
+          const childCount = tmp.children.length;
+          const firstTag = tmp.children[0] ? tmp.children[0].tagName : "";
+          const isCover = (idx === 0 && !!tmp.querySelector("h1") && !hasHeavy && childCount <= 4)
+            || (!hasHeavy && childCount <= 2 && /^H[12]$/.test(firstTag));
+
+          if (idx === 0 && isCover && (fmMeta.author || fmMeta.date)) {
+            const pills = [];
+            if (fmMeta.author) pills.push(`<span class="pres-meta-pill">${escapeHtml(fmMeta.author)}</span>`);
+            if (fmMeta.date) pills.push(`<span class="pres-meta-pill">${escapeHtml(fmMeta.date)}</span>`);
+            slideHtml += `<div class="pres-cover-meta">${pills.join("")}</div>`;
+          }
+
+          if (firstHeading) firstHeading.remove();
+          const previewText = (tmp.textContent || "").replace(/\s+/g, " ").trim().slice(0, 100);
+
+          return {
+            html: slideHtml,
+            title: title,
+            preview: previewText,
+            isCover: isCover
+          };
+        });
+
+        return { effectiveMode, slides };
+      }
+
+      function mountCurrentPresentationSlide(direction) {
+        const container = document.getElementById("content");
+        if (!container || _presSlides.length === 0) return;
+        const slide = _presSlides[_presIndex] || _presSlides[0];
+        const coverCls = slide.isCover ? " pres-cover" : "";
+        const dirCls = direction < 0 ? " pres-from-prev" : "";
+        container.innerHTML = `<div class="pres-stage"><div class="pres-slide${coverCls}${dirCls}">${slide.html}</div></div>`;
+        const stage = container.querySelector(".pres-stage");
+        if (stage) stage.scrollTop = 0;
+      }
+
+      function postPresentationState() {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.presentationState) {
+          window.webkit.messageHandlers.presentationState.postMessage({
+            index: _presIndex,
+            total: Math.max(1, _presSlides.length),
+            effectiveMode: _presEffectiveMode,
+            slides: _presSlides.map(s => ({ title: s.title, preview: s.preview, isCover: !!s.isCover }))
+          });
+        }
+      }
+
+      window.setPresentationFontScale = function(scale) {
+        const s = Math.min(1.6, Math.max(0.75, Number(scale || 1.0)));
+        document.documentElement.style.setProperty("--pres-scale", String(s));
+      };
+
+      window.renderPresentation = function(base64, mode, lang, splitMode, fontScale, preferredIndex) {
+        try {
+          const text = decodeB64UTF8(base64);
+          const container = document.getElementById("content");
+          const lowerLang = (lang || "").toLowerCase();
+          document.documentElement.classList.add("presentation-mode");
+          window.setPresentationFontScale(fontScale);
+
+          if (mode === "code" || splitMode === "continuous") {
+            document.documentElement.classList.add("pres-continuous");
+            _presEffectiveMode = "continuous";
+            if (mode === "code") {
+              if (lowerLang === "json") {
+                container.innerHTML = renderJSONTree(text);
+              } else if (lowerLang === "xml" || lowerLang === "plist") {
+                container.innerHTML = renderXMLTree(text, lowerLang);
+              } else {
+                container.innerHTML = `<div class="code-file-view"><div class="code-file-body">${renderCodeLines(text, lowerLang)}</div></div>`;
+              }
+            } else {
+              container.innerHTML = renderMarkdown(text);
+            }
+            _presSlides = [{ title: mode === "code" ? "代码演示" : "连续滚屏", preview: "", isCover: false }];
+            _presIndex = 0;
+            postPresentationState();
+            return;
+          }
+
+          document.documentElement.classList.remove("pres-continuous");
+          const parsed = splitMarkdownForPresentation(text, splitMode || "auto");
+          _presEffectiveMode = parsed.effectiveMode;
+          _presSlides = parsed.slides;
+          const targetIdx = Math.max(0, Math.min(_presSlides.length - 1, Number(preferredIndex || 0)));
+          _presIndex = targetIdx;
+          mountCurrentPresentationSlide(1);
+          postPresentationState();
+        } catch (e) {
+          document.getElementById("content").textContent = "演示渲染失败: " + e.message;
+        }
+      };
+
+      window.goToPresentationSlide = function(index, direction) {
+        if (_presEffectiveMode === "continuous" || _presSlides.length === 0) return;
+        const nextIdx = Math.max(0, Math.min(_presSlides.length - 1, Number(index || 0)));
+        const dir = typeof direction === "number" ? direction : (nextIdx < _presIndex ? -1 : 1);
+        _presIndex = nextIdx;
+        mountCurrentPresentationSlide(dir);
+        postPresentationState();
+      };
+
+      window.scrollPresentationBy = function(deltaY) {
+        const stage = document.querySelector(".pres-stage");
+        if (stage && !document.documentElement.classList.contains("pres-continuous")) {
+          stage.scrollBy({ top: deltaY, behavior: "smooth" });
+        } else {
+          window.scrollBy({ top: deltaY, behavior: "smooth" });
+        }
+      };
+
+      document.addEventListener("click", function(e) {
+        if (!document.documentElement.classList.contains("presentation-mode")) return;
+        if (document.documentElement.classList.contains("pres-continuous")) return;
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.target && e.target.closest("a, button, summary, details, input, .uml-zoom-bar, img, pre, code, .tree-toolbar")) return;
+        const sel = window.getSelection();
+        if (sel && sel.toString().trim().length > 0) return;
+        const w = window.innerWidth || 1000;
+        if (e.clientX <= w * 0.10) {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.presentationAction) {
+            window.webkit.messageHandlers.presentationAction.postMessage("prev");
+          }
+        } else if (e.clientX >= w * 0.90) {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.presentationAction) {
+            window.webkit.messageHandlers.presentationAction.postMessage("next");
+          }
+        }
+      });
     </script>
     </body>
     </html>
